@@ -1,4 +1,4 @@
-// PicoMEM web page : HTTP server (Read only list of the SD content)
+// PicoMEM web page : HTTP server (Read only : List and download of the SD content)
 #pragma once
 #include <stdbool.h>
 #ifdef __cplusplus

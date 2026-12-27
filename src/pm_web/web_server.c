@@ -17,28 +17,30 @@ extern bool PM_EnableSD(void);
 extern bool PM_PICO_EnablePSRAM(void);
 
 #define WEB_CONNS        4
-#define WEB_OUT_SIZE     2560
+#define WEB_OUT_SIZE     4096      // Multiple of 512 : The file sectors are read directly to it
 #define WEB_LINE_SIZE    640
 #define WEB_PATH_SIZE    512
 #define WEB_ENTRIES_POLL 8         // Max directory entries read per poll
 #define WEB_TIMEOUT_MS   15000     // Connection closed after this time without progress
+#define WEB_FILE_TIMEOUT_MS 60000  // Same, during a download (Browser waiting for its user or disk)
 #define WEB_MAX_FAILS    5         // Wrong passwords before a pause
 #define WEB_LOCK_MS      30000
 
-typedef enum { ST_FREE = 0, ST_HEADERS, ST_START, ST_LIST, ST_TAIL, ST_FLUSH } web_state_t;
+typedef enum { ST_FREE = 0, ST_HEADERS, ST_START, ST_LIST, ST_TAIL, ST_FILE, ST_FLUSH } web_state_t;
 
 typedef struct {
     struct tcp_pcb *pcb;
     web_state_t state;
     uint32_t last_ms;              // Last progress
-    bool first_line, is_get, bad, authed, auth_sent, dir_open, list_err;
+    bool first_line, is_get, bad, authed, auth_sent, dir_open, file_open, list_err;
     uint16_t line_len;
     bool line_long;
     char line[WEB_LINE_SIZE];
     char path[WEB_PATH_SIZE];
-    DIR dir;
+    union { DIR dir; FIL file; };  // See dir_open and file_open
+    FSIZE_t left;                  // Bytes of the file still to read
     uint16_t out_len, out_pos;
-    char out[WEB_OUT_SIZE];
+    _Alignas(4) char out[WEB_OUT_SIZE];
 } web_conn_t;
 
 static web_conn_t conns[WEB_CONNS];
@@ -69,7 +71,7 @@ static const char page_table[] =
     "</nav><table><thead><tr><th>Name<th>Size<th>Modified</thead><tbody id=t>";
 
 static const char page_tail[] =
-    "</table><script>var t=document.getElementById('t'),r=[].slice.call(t.rows);"
+    "</table><p>Click a file to download it. Don't use a disk image on the PC while it is downloading.</p><script>var t=document.getElementById('t'),r=[].slice.call(t.rows);"
     "r.sort(function(a,b){return b.dataset.d-a.dataset.d||"
     "a.cells[0].textContent.localeCompare(b.cells[0].textContent,undefined,{numeric:true})});"
     "r.forEach(function(x){t.appendChild(x)});</script>";
@@ -79,6 +81,7 @@ static bool expired(uint32_t since, uint32_t ms) { return (uint32_t)(sys_now() -
 static void conn_release(web_conn_t *c)
 {
     if (c->dir_open) { PM_EnableSD(); f_closedir(&c->dir); PM_PICO_EnablePSRAM(); c->dir_open = false; }
+    if (c->file_open) { PM_EnableSD(); f_close(&c->file); PM_PICO_EnablePSRAM(); c->file_open = false; }
     c->pcb = NULL;
     c->state = ST_FREE;
 }
@@ -94,6 +97,15 @@ static void conn_close(web_conn_t *c)
     pcb_detach(pcb);
     conn_release(c);
     if (tcp_close(pcb) != ERR_OK) tcp_abort(pcb);
+}
+
+// Cut the connection : The browser reports a failed download, not a complete file
+static void conn_abort(web_conn_t *c)
+{
+    struct tcp_pcb *pcb = c->pcb;
+    pcb_detach(pcb);
+    conn_release(c);
+    tcp_abort(pcb);
 }
 
 static void set_out(web_conn_t *c, const web_out_t *o) { c->out_len = (uint16_t)o->len; c->out_pos = 0; }
@@ -129,6 +141,62 @@ static void build_head(web_conn_t *c)
     set_out(c, &o);
 }
 
+static void num_text(char *t, unsigned long long v)   // The small printf may not support 64 bits
+{
+    char d[24]; int n = 0;
+    do { d[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+    while (n) *t++ = d[--n];
+    *t = 0;
+}
+
+// Open the file "full" and prepare the answer header
+static void start_file(web_conn_t *c, const char *full)
+{
+    static FILINFO fi;                       // Too big for the stack
+    char size[24];
+    FRESULT fr = FR_NOT_READY;
+    if (PM_EnableSD()) {
+        fr = c->path[1] ? f_stat(full, &fi) : FR_NO_FILE;
+        // Checked with the real name on the SD, not with the requested one
+        if (fr == FR_OK && ((fi.fattrib & AM_DIR) || web_name_hidden(fi.fname) || web_name_hidden(fi.altname))) fr = FR_NO_FILE;
+        if (fr == FR_OK) fr = f_open(&c->file, full, FA_READ);
+        c->file_open = fr == FR_OK;
+    }
+    PM_PICO_EnablePSRAM();
+    if (fr != FR_OK) {
+        if (fr == FR_NO_PATH || fr == FR_NO_FILE || fr == FR_INVALID_NAME) reply_error(c, "404 Not Found", "", "File not found");
+          else reply_error(c, "503 Service Unavailable", "", "The SD card can't be read");
+        return;
+    }
+    c->left = f_size(&c->file);
+    num_text(size, c->left);
+
+    web_out_t o;
+    web_out_init(&o, c->out, sizeof c->out);
+    web_out_str(&o, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" SEC_HEADERS "Content-Length: ");
+    web_out_str(&o, size);
+    web_out_str(&o, "\r\nContent-Disposition: attachment; filename*=UTF-8''");
+    web_out_url(&o, fi.fname);               // Everything special is escaped
+    web_out_str(&o, "\r\n\r\n");
+    if (!o.ok) { reply_error(c, "400 Bad Request", "", "File name too long"); return; }
+    c->state = c->left ? ST_FILE : ST_FLUSH;
+    set_out(c, &o);
+}
+
+// Read the next part of the file. False if the SD can't be read
+static bool build_file(web_conn_t *c)
+{
+    UINT want = c->left < sizeof c->out ? (UINT)c->left : sizeof c->out, got = 0;
+    FRESULT fr = FR_NOT_READY;
+    if (PM_EnableSD()) fr = f_read(&c->file, c->out, want, &got);
+    PM_PICO_EnablePSRAM();
+    if (fr != FR_OK || got != want) return false;
+    c->left -= got;
+    c->out_len = (uint16_t)got; c->out_pos = 0;
+    if (!c->left) c->state = ST_FLUSH;
+    return true;
+}
+
 static void start_response(web_conn_t *c)
 {
     if (c->bad)     { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
@@ -145,16 +213,18 @@ static void start_response(web_conn_t *c)
     char *q = strchr(c->path, '?');
     if (q) *q++ = 0;
     if (strcmp(c->path, "/") != 0) { reply_error(c, "404 Not Found", "", "Not found"); return; }
-    if (q && strncmp(q, "d=", 2) == 0) {
+    bool file = q && strncmp(q, "f=", 2) == 0;
+    if (file || (q && strncmp(q, "d=", 2) == 0)) {
         char *amp = strchr(q, '&');
         if (amp) *amp = 0;
         memmove(c->path, q + 2, strlen(q + 2) + 1);
-        if (!web_url_decode(c->path) || !web_path_ok(c->path)) { reply_error(c, "400 Bad Request", "", "Bad folder name"); return; }
+        if (!web_url_decode(c->path) || !web_path_ok(c->path)) { reply_error(c, "400 Bad Request", "", "Bad file or folder name"); return; }
     }
 
     static char full[WEB_PATH_SIZE + 2];     // Not on the stack : 2KB only
     strcpy(full, "0:");
     strcat(full, c->path);
+    if (file) { start_file(c, full); return; }
     FRESULT fr = FR_NOT_READY;
     if (PM_EnableSD()) fr = f_opendir(&c->dir, full);
     PM_PICO_EnablePSRAM();
@@ -175,15 +245,13 @@ static bool add_entry(web_conn_t *c, web_out_t *o, const FILINFO *f)
     size_t mark = o->len;
     char t[48];
 
-    web_out_str(o, dir ? "<tr data-d=1><td><a href=\"/?d=" : "<tr data-d=0><td>");
-    if (dir) {
-        if (c->path[1]) web_out_url(o, c->path);
-        web_out_str(o, "/");
-        web_out_url(o, f->fname);
-        web_out_str(o, "\">");
-    }
+    web_out_str(o, dir ? "<tr data-d=1><td><a href=\"/?d=" : "<tr data-d=0><td><a href=\"/?f=");
+    if (c->path[1]) web_out_url(o, c->path);
+    web_out_str(o, "/");
+    web_out_url(o, f->fname);
+    web_out_str(o, "\">");
     web_out_html(o, f->fname);
-    web_out_str(o, dir ? "/</a><td>" : "<td>");
+    web_out_str(o, dir ? "/</a><td>" : "</a><td>");
     if (!dir) {
         unsigned long long s = (unsigned long long)f->fsize;
         if (s < 1024)              snprintf(t, sizeof t, "%u B", (unsigned)s);
@@ -337,15 +405,15 @@ bool web_server_start(const char *password)
 void web_server_poll(void)
 {
     static int turn;
-    turn = (turn + 1) % WEB_CONNS;           // One connection per poll
+    for (int i = 0; i < WEB_CONNS; i++) {    // One connection per poll, the next one in use
+        turn = (turn + 1) % WEB_CONNS;
+        if (conns[turn].state != ST_FREE) break;
+    }
     web_conn_t *c = &conns[turn];
     if (c->state == ST_FREE) return;
 
-    if (expired(c->last_ms, WEB_TIMEOUT_MS)) {
-        struct tcp_pcb *pcb = c->pcb;
-        pcb_detach(pcb);
-        conn_release(c);
-        tcp_abort(pcb);
+    if (expired(c->last_ms, c->file_open ? WEB_FILE_TIMEOUT_MS : WEB_TIMEOUT_MS)) {
+        conn_abort(c);
         return;
     }
     if (c->state == ST_HEADERS) return;
@@ -353,7 +421,8 @@ void web_server_poll(void)
 
     if (c->out_pos == c->out_len) {
         if (c->state == ST_FLUSH) { conn_close(c); return; }
-        build_list(c);
+        if (c->state == ST_FILE) { if (!build_file(c)) { conn_abort(c); return; } }
+          else build_list(c);
     }
     uint16_t n = c->out_len - c->out_pos, room = tcp_sndbuf(c->pcb);
     if (n > room) n = room;
