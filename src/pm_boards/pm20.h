@@ -1,6 +1,6 @@
 // File for PicoMEM 1.5
 
-#define MAX_PMRAM 16  // 256KB "Fast RAM"
+#define MAX_PMRAM 8   // 128KB "Fast RAM" (Same value as in CMakeLists.txt), the rest is for the Pico code
 
 #define USE_RP2350_PSRAM 1   // Use the RP2350 internal PSRAM
 

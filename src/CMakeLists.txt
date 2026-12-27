@@ -221,7 +221,7 @@ elseif (PICOMEM_BOARD STREQUAL "PICOMEM_20")
 
         CORE0_WATCHDOG=1        # Watchdog debugger to display the crash location
 
-        MAX_PMRAM=16            # Maximum Nb of 16Kb RAM for the Pico emulated RAM (Reduce to allow all, for test) (8 for 128Kb maximum)
+        MAX_PMRAM=8             # Maximum Nb of 16Kb RAM for the Pico emulated RAM (Reduce to allow all, for test) (8 for 128Kb maximum)
 
         USE_SDIO=0              # To remove SDIO form the SD Code (Save space and RAM)
 
