@@ -1409,11 +1409,7 @@ Return: CF set on error
 			// Slot configured but no media: claim a 1.44 MB drive with
 			// change-detection so DOS keeps the drive in its table and
 			// will poll AH=16h after a future screenpad mount. (2026-06-08)
-			reg_ah = 0x02;  // diskette, change detection present
-			reg_ch = 0;
-			reg_cl = 0;
-			reg_dh = 0;
-			reg_dl = 0;
+			reg_ah = 0x02;  // diskette, change detection present (CX, DX unchanged, see below)
 			last_status = 0x00;
 			reg_ClearCF();
 			PM_INFO("Get Disk Type Drive %d: empty floppy slot (type 02)\n", drivenum);
@@ -1440,11 +1436,10 @@ Return: CF set on error
 		    // change instead of its unreliable volume-serial heuristic (which
 		    // fails when two images share a serial). Paired with the held-until-
 		    // read flag in case 0x16. (2026-07-04)
+		    // CX and DX are only returned for a fixed disk and must be preserved
+		    // here: at boot DOS uses DL as its drive loop counter across this call,
+		    // so DL=0 for drive B: made it loop forever ("Starting MS-DOS..." hang).
 		    reg_ah=0x02;  // Floppy Disk present, change detection present
-			reg_ch=0;
-			reg_cl=0;
-			reg_dh=0;
-			reg_dl=0;
 		   }
 		PM_INFO("Get Disk Type Drive %d Type %d \n",drivenum,reg_ah);
 		reg_ClearCF();
