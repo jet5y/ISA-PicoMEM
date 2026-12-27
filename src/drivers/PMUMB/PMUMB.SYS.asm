@@ -308,36 +308,23 @@ Install:
 		mov		bx, [wOffsetBreakpoint]
 		mov		[UMBrequest.wOffsetFreeUMBs], bx
 
-; Detect PicoMEM BIOS
+; Detect PicoMEM BIOS (Returns values in BX and CX: BX must be saved, it is the start of the FreeUMBs list)
+		push bx
 		mov ax,6000h	; PicoMEM Function 0 (Detect)
 		mov dx,1234h	; To be added to be sure
 		int 13h
+		pop bx
 		cmp dx,0AA55h
-		jne @@NoPicomem
+		je @@PicomemFound
 
+		mov dx,s$PMNotFound		; Not installed, and continue the boot
+		xor ax,ax
+		jmp StoreBreakPointer
+
+@@PicomemFound:
 		mov dx,s$PMFound
 		mov	ah,9
 		int	21h
-
-		mov ax,6002h	; PicoMEM Function 2 (ne2000 Infos)
-		mov dx,1234h	; To be added to be sure
-		int 13h
-
-	    cmp bx,0
-		je @@NoPicomem
-
-;		call print_parameters
-
-		jmp @@PMDetectEnd
-@@NoPicomem:
-
-		mov dx,s$PMNotFound
-		mov	ah,9
-		int	21h
-
-		mov	ah,4ch
-		mov al,32
-		int	21h			; Return to DOS
 
  @@PMDetectEnd:
 		; Time to interpret the command line in CONFIG.SYS
