@@ -25,4 +25,16 @@ else()
     target_link_libraries(ne2000 INTERFACE
         pico_cyw43_arch_none
     )
+    # Web page to see the SD content (Needs the RP2350 RAM)
+    if(PICOMEM_BOARD STREQUAL "PICOMEM_20")
+        target_sources(ne2000 INTERFACE
+            ${CMAKE_CURRENT_LIST_DIR}/../pm_web/pm_webnet.c
+            ${CMAKE_CURRENT_LIST_DIR}/../pm_web/web_server.c
+            ${CMAKE_CURRENT_LIST_DIR}/../pm_web/web_util.c
+            ${PICO_SDK_PATH}/lib/lwip/src/netif/ethernet.c
+        )
+        target_include_directories(ne2000 INTERFACE ${CMAKE_CURRENT_LIST_DIR}/../pm_web)
+        target_compile_definitions(ne2000 INTERFACE PM_WEB=1)
+        target_link_libraries(ne2000 INTERFACE pico_lwip_core pico_lwip_core4 pico_lwip_arch)
+    endif()
 endif()

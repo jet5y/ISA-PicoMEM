@@ -21,6 +21,9 @@ If not, see <https://www.gnu.org/licenses/>.
  #include <time.h>
  #include <ctime>
 
+#if PM_WEB
+#include "pm_webnet.h"
+#endif
 #include <stdio.h>
 #include <string.h>
 #include "bios_wrappers/bios_int13h.h"
@@ -3430,6 +3433,9 @@ for (;;) {
 #if PM_RESET_DIAG
  { extern volatile uint32_t g_c0_alive_ms; g_c0_alive_ms = to_ms_since_boot(get_absolute_time()); }
  { extern void pm_hang_arm(); pm_hang_arm(); }
+#endif
+#if PM_WEB
+ pm_webnet_poll();         // Web page (SD content)
 #endif
  if (BV_PCCMD_SOURCE!=0) PM_INFO("f%d ",BV_PCCMD_SOURCE); // If the PC Command is running
 

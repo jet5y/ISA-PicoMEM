@@ -28,6 +28,9 @@
 #include "ne2000_backend.h"
 #include "../pm_debug.h"
 #include "pm_bluetooth_scan.h"
+#if PM_WEB
+#include "pm_webnet.h"
+#endif
 #include "f_util.h"
 #include "ff.h"
 
@@ -72,6 +75,15 @@ void PM_Wifi_GetStatus(void)
         case CYW43_LINK_JOIN:
         case CYW43_LINK_NOIP:
         case CYW43_LINK_UP:
+#if PM_WEB
+            {
+                char ip[16];
+                if (pm_webnet_ip(ip, sizeof ip)) {      // Address of the web page
+                    snprintf(PM_Wifi.StatusStr, sizeof PM_Wifi.StatusStr, " Ok, %d dB %s", (int)PM_Wifi.rssi, ip);
+                    break;
+                }
+            }
+#endif
             sprintf(PM_Wifi.StatusStr, " Connected, Signal %d dB", PM_Wifi.rssi); break;
         case CYW43_LINK_FAIL:
             sprintf(PM_Wifi.StatusStr, " Err: Connection failed"); break;
@@ -147,10 +159,11 @@ uint8_t PM_ConnectWifi(void)
         return 2;
     }
     PM_Wifi.WIFI_KEY[0] = '\0';
+    char web_password[64] = "";              // Third line, no web page if missing
     bool got_ssid = cyw43be_line(PM_Wifi.WIFI_SSID, sizeof PM_Wifi.WIFI_SSID,
                                  &WifiConfigFile);
-    if (got_ssid) {
-        cyw43be_line(PM_Wifi.WIFI_KEY, sizeof PM_Wifi.WIFI_KEY, &WifiConfigFile);
+    if (got_ssid && cyw43be_line(PM_Wifi.WIFI_KEY, sizeof PM_Wifi.WIFI_KEY, &WifiConfigFile)) {
+        cyw43be_line(web_password, sizeof web_password, &WifiConfigFile);
     }
     f_close(&WifiConfigFile);
     if (got_ssid) {
@@ -165,6 +178,9 @@ uint8_t PM_ConnectWifi(void)
                                                 auth);
             sleep_us(1000);  // tiny gap before changing power-save mode
             cyw43_wifi_pm(&cyw43_state, CYW43_NO_POWERSAVE_MODE);
+#if PM_WEB
+            pm_webnet_start(PM_Wifi.cyw43_mac, web_password);
+#endif
         } else {
             PM_ERROR("[WIFI] Missing SSID");
             sprintf(PM_Wifi.StatusStr, "Missing SSID");
@@ -187,11 +203,13 @@ uint8_t PM_ConnectWifi(void)
 #define NOLWIP
 #ifdef NOLWIP
 // Linker stub when lwIP is not pulled in.
+#if !PM_WEB
 uint16_t pbuf_copy_partial(void *buf, void *dataptr, uint16_t len, uint16_t offset)
 {
     (void)buf; (void)dataptr; (void)len; (void)offset;
     return 0;
 }
+#endif
 
 void cyw43_cb_tcpip_set_link_up(cyw43_t *self, int itf) {
     (void)self; (void)itf;
@@ -199,6 +217,9 @@ void cyw43_cb_tcpip_set_link_up(cyw43_t *self, int itf) {
     PM_INFO("Link Up\n");
 #endif
     link_up = true;
+#if PM_WEB
+    pm_webnet_link(true);
+#endif
 #if PM_WIFI_LED
     cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, link_up);
 #endif
@@ -210,6 +231,9 @@ void cyw43_cb_tcpip_set_link_down(cyw43_t *self, int itf) {
     PM_INFO("Link Down\n");
 #endif
     link_up = false;
+#if PM_WEB
+    pm_webnet_link(false);
+#endif
 #if PM_WIFI_LED
     cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, link_up);
 #endif
@@ -220,6 +244,9 @@ void cyw43_cb_tcpip_set_link_down(cyw43_t *self, int itf) {
 void cyw43_cb_process_ethernet(void *cb_data, int itf, size_t len, const uint8_t *buf)
 {
     (void)cb_data; (void)itf;
+#if PM_WEB
+    if (!pm_webnet_rx(buf, len))
+#endif
     ne2000_deliver_rx(buf, (uint16_t)len);
     CYW43_STAT_INC(PACKET_IN_COUNT);
 }
