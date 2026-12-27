@@ -37,7 +37,7 @@
 /* The Section handling Bios Disk Access */
 //#define BIOS_MAX_DISK 10
 
-#define SZ_TBL 32 // For FatFS FastSeek
+#define IMG_CLMT_SIZE 256 // For FatFS FastSeek : (IMG_CLMT_SIZE-2)/2 = 127 file fragments
 
 // Structure for the pre defined disk geometry list (Floppy)
 #define MAX_SWAPPABLE_DISKS 20
@@ -107,7 +107,7 @@ public:
 
 	Bit32u sector_size;
 	Bit32u heads,cylinders,sectors;
-	Bit32u clmt[SZ_TBL];          // FATFS FastSeek
+	Bit32u clmt[IMG_CLMT_SIZE];          // FATFS FastSeek
 };
 
 // Master Boot Record (MBR)

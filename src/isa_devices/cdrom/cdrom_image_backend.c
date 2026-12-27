@@ -183,8 +183,10 @@ bin_init(const char *filename, int *error)
         // Set up fast seek for the file (avoids reading the FAT for each seek)
         tf->fp->cltbl = tf->clmt;
         tf->clmt[0] = SZ_TBL;
-        if (f_lseek(tf->fp, CREATE_LINKMAP) == FR_NOT_ENOUGH_CORE) {
+        if (f_lseek(tf->fp, CREATE_LINKMAP) != FR_OK) {
             // Size of clmt is too small for the file - it is too fragmented
+            // The table is incomplete and not terminated : FatFs must not use it
+            tf->fp->cltbl = NULL;
             cdrom_image_backend_log("File too fragmented for the cluster link map table. Falling back to slow seek\n");
         }
         tf->read       = bin_read;

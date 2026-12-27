@@ -9,6 +9,9 @@
 #include "pm_libs/pm_libs.h"
 #include "bios_disk.h"
 
+extern "C" void sd_stream_begin(void);  // sd_card_spi.c
+extern "C" int  sd_stream_end(void);
+
 extern volatile uint8_t PM_Status;
 extern uint8_t PM_Int13h_LEDCount;
 extern uint32_t PM_DiskLED_LastUs;
@@ -43,7 +46,15 @@ void bios_int13h_execute()
 #endif
   }
 
+    // Read/Write of more than one sector : Use one SD command for all the sectors
+    bool stream = ((reg_ah == 0x02) || (reg_ah == 0x03)) && (reg_al > 1);
+    if (stream) sd_stream_begin();
     INT13_DiskHandler();
+    // The end of the write is checked here : Never report Ok to the PC before
+    if (stream && (sd_stream_end() != 0) && !(reg_flagl & 1)) {
+      reg_ah = 4;
+      reg_flagl |= 1;  // Set Carry (Bit 0)
+    }
   } else {
     reg_ah = 4;
     reg_al = 0xFF;

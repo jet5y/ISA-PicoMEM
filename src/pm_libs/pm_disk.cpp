@@ -80,8 +80,6 @@ static inline const char *hdd_dir_for(uint8_t vol) {
 #define MAX_DISKIMAGES  128
 #define MAX_DISKNAMELEN 14 // 14+2 > 16
 
-#define SZ_TBL 32 // For FatFS FastSeek
-
 // Disk Files (2 Floppy, 4 HDD)
 // > To Do :Can be changed to Pointers
 FIL FDDfile[2];
@@ -443,9 +441,12 @@ uint8_t pm_mounthddimage(char *diskfilename, uint8_t hddnumber)
 // Create the Table for image fast Seek
 
   HDDfile[hddnumber-1].cltbl=imageDiskList[hddnumber+1]->clmt;
-  imageDiskList[hddnumber+1]->clmt[0]=SZ_TBL;
-  if (f_lseek(&HDDfile[hddnumber-1], CREATE_LINKMAP) == FR_NOT_ENOUGH_CORE) {
+  imageDiskList[hddnumber+1]->clmt[0]=IMG_CLMT_SIZE;
+  if (f_lseek(&HDDfile[hddnumber-1], CREATE_LINKMAP) != FR_OK) {
             // Size of clmt is too small for the file - it is too fragmented
+            // The table is incomplete and not terminated : FatFs must not use it, or the
+            // end of the image is read/written at a wrong place of the SD (corruption)
+            HDDfile[hddnumber-1].cltbl=NULL;
             PM_INFO("File too fragmented for the cluster link map table. Falling back to slow seek\n");
        }
 

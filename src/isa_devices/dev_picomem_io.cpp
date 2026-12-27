@@ -234,6 +234,14 @@ PM_INFO("Transfer End\n");
 
 }
 
+#if PM_RESET_DIAG
+// DIAGNOSTIC : What the PC did on the command port before the end of the PicoMEM Init
+volatile uint32_t rstdiag_init_reads  = 0;   // Nb of Status read answered "Init"
+volatile uint32_t rstdiag_early_cnt   = 0;   // Nb of commands received during the Init
+volatile uint32_t rstdiag_early_ms    = 0;   // Time of the first one
+volatile uint8_t  rstdiag_early_cmd   = 0;
+#endif
+
 bool dev_pmio_ior(uint32_t CTRL_AL8,uint8_t *Data )
 {
  uint8_t port = CTRL_AL8 & 0x07;
@@ -242,6 +250,9 @@ bool dev_pmio_ior(uint32_t CTRL_AL8,uint8_t *Data )
   {
     case PORT_PM_CMD_STATUS:   // PicoMEM : Read Status
                  *Data=PM_Status;
+#if PM_RESET_DIAG
+                 if (*Data==STAT_INIT) rstdiag_init_reads=rstdiag_init_reads+1;
+#endif
                  handled = true; break;
     case PORT_PM_CMD_DATAL:    // PicoMEM : Read the Command L Data /Return
                  *Data=PM_CmdDataL;
@@ -287,6 +298,13 @@ void dev_pmio_iow(uint32_t CTRL_AL8,uint8_t Data)
   switch(port)
     {
       case PORT_PM_CMD_STATUS:  // PicoMEM : Write Command
+#if PM_RESET_DIAG
+                 if (PM_Status==STAT_INIT)
+                    {
+                     if (rstdiag_early_cnt==0) { rstdiag_early_cmd=Data; rstdiag_early_ms=time_us_32()/1000; }
+                     rstdiag_early_cnt=rstdiag_early_cnt+1;
+                    }
+#endif
 			       switch (PM_CMDState)
 				       { 
 					      case 0:

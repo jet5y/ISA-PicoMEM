@@ -729,6 +729,30 @@ static void PM_JR_FixMemSize()
 // *************************************************************
 // *****      PicoMEM Commands Run from the 2nd core       *****
 // *************************************************************
+#if PM_RESET_DIAG
+// DIAGNOSTIC : Add one line per PicoMEM start to PMRESET.LOG on the SD
+static void pm_reset_diag_log()
+{
+ extern char PM_ResetLog[];
+ extern volatile uint32_t rstdiag_init_reads, rstdiag_early_cnt, rstdiag_early_ms;
+ extern volatile uint8_t  rstdiag_early_cmd;
+ static FIL flog;
+ char line[448];
+ UINT bw;
+
+ if (!PM_EnableSD()) { PM_PICO_EnablePSRAM(); return; }
+ if (f_open(&flog,"0:/PMRESET.LOG",FA_OPEN_APPEND|FA_WRITE)==FR_OK)
+  {
+   int n=snprintf(line,sizeof line,"%s | ready=%lums initreads=%lu early=%lu cmd=%02X at=%lums\r\n",PM_ResetLog,
+                  (unsigned long)(time_us_32()/1000),(unsigned long)rstdiag_init_reads,
+                  (unsigned long)rstdiag_early_cnt,rstdiag_early_cmd,(unsigned long)rstdiag_early_ms);
+   f_write(&flog,line,n,&bw);
+   f_close(&flog);
+  }
+ PM_PICO_EnablePSRAM();
+}
+#endif
+
 void PM_ExecCMD()
 {
 //PM_INFO("CMD %X:%X %X",PM_Command,PM_CmdDataH,PM_CmdDataL);
@@ -3283,6 +3307,12 @@ if (WifiRes!=0)
     BV_WifiInit=INIT_SKIPPED;  // 0xFC : Skipped/Error
     PM_Config->ne2000Port=0;
     PM_ERROR("\nWifi Init Err : %d\n",WifiRes);
+#if PM_RESET_DIAG
+    {
+     extern char PM_ResetInfo[];
+     snprintf(PM_Wifi.StatusStr,sizeof(PM_Wifi.StatusStr),"%s",PM_ResetInfo);
+    }
+#endif
    }
    else BV_WifiInit=INIT_DONE; // Wifi initialization Ok
 
@@ -3352,6 +3382,9 @@ BV_Int13hCLI=1;
 BV_Int13hCLI=0;
 #endif
 BV_BoardID=BOARD_ID;    // Set the Board ID
+#if PM_RESET_DIAG
+pm_reset_diag_log();    // Must be the last thing done before Ready
+#endif
 PM_Status=STAT_READY;   // PicoMEM Initialisation completed (The BIOS Wait for its end)
 PM_Init_Completed=true;
 
@@ -3394,6 +3427,10 @@ for (;;) {
 #if CORE0_WATCHDOG  
  C0_STAGE(0); watchdog_update();   // loop top + feed the hang watchdog
 #endif 
+#if PM_RESET_DIAG
+ { extern volatile uint32_t g_c0_alive_ms; g_c0_alive_ms = to_ms_since_boot(get_absolute_time()); }
+ { extern void pm_hang_arm(); pm_hang_arm(); }
+#endif
  if (BV_PCCMD_SOURCE!=0) PM_INFO("f%d ",BV_PCCMD_SOURCE); // If the PC Command is running
 
 #if DISP32    // For debug

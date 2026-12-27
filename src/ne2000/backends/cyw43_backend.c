@@ -43,6 +43,16 @@ static void cyw43be_trim(char *str) {
     }
 }
 
+// Read one line, the end of a too long line is skipped
+static bool cyw43be_line(char *str, int size, FIL *f) {
+    if (!f_gets(str, size, f)) { str[0] = '\0'; return false; }
+    char c[2];
+    if (!strchr(str, '\n'))
+        while (f_gets(c, sizeof c, f) && c[0] != '\n') {}
+    cyw43be_trim(str);
+    return true;
+}
+
 static volatile bool link_up = false;
 
 // ---------------------------------------------------------------------------
@@ -81,10 +91,22 @@ void PM_RetryWifi(void)
                                                       : CYW43_AUTH_OPEN);
 }
 
+// 1 : Do not start the Wifi/Bluetooth chip if there is no wifi.txt
+#define PM_WIFI_NEEDS_CFG 1
+// 0 : Do not start the Bluetooth part of the chip
+#define PM_BT_SCANNER 0
+
 uint8_t PM_ConnectWifi(void)
 {
     FIL WifiConfigFile;
     FRESULT fr;
+
+#if PM_WIFI_NEEDS_CFG
+    if (f_stat("Wifi.txt", NULL) != FR_OK) {
+        sprintf(PM_Wifi.StatusStr, "Off (No wifi.txt)");
+        return 2;
+    }
+#endif
 
     PM_INFO("cyw43_arch_init();\n");
     int cyw43_err = cyw43_arch_init();
@@ -99,9 +121,11 @@ uint8_t PM_ConnectWifi(void)
 
     PM_INFO("cyw43_arch_enable_sta_mode();\n");
     cyw43_arch_enable_sta_mode();
+#if PM_BT_SCANNER
     if (!pm_bluetooth_scan_init()) {
         PM_ERROR("[BT] Scanner initialization failed\n");
     }
+#endif
     cyw43_wifi_set_up(&cyw43_state, CYW43_ITF_STA, true, CYW43_COUNTRY_CANADA);
     cyw43_wifi_get_mac(&cyw43_state, CYW43_ITF_STA, (uint8_t *)&PM_Wifi.cyw43_mac);
 
@@ -123,10 +147,10 @@ uint8_t PM_ConnectWifi(void)
         return 2;
     }
     PM_Wifi.WIFI_KEY[0] = '\0';
-    bool got_ssid = f_gets(PM_Wifi.WIFI_SSID, sizeof PM_Wifi.WIFI_SSID,
-                           &WifiConfigFile) != NULL;
+    bool got_ssid = cyw43be_line(PM_Wifi.WIFI_SSID, sizeof PM_Wifi.WIFI_SSID,
+                                 &WifiConfigFile);
     if (got_ssid) {
-        f_gets(PM_Wifi.WIFI_KEY, sizeof PM_Wifi.WIFI_KEY, &WifiConfigFile);
+        cyw43be_line(PM_Wifi.WIFI_KEY, sizeof PM_Wifi.WIFI_KEY, &WifiConfigFile);
     }
     f_close(&WifiConfigFile);
     if (got_ssid) {

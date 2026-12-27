@@ -1058,8 +1058,111 @@ void pm_display_core0hang()
     }
 }
 
+#if PM_RESET_DIAG
+// DIAGNOSTIC : Reason of the last PicoMEM start, displayed in the BIOS Wifi line
+#include "hardware/structs/powman.h"
+#include "hardware/structs/watchdog.h"
+#include "hardware/structs/timer.h"
+#include "hardware/irq.h"
+extern "C" {
+#include "crash.h"
+}
+#define PM_RSTDIAG_MAGIC 0x52535431u
+char PM_ResetInfo[32];
+char PM_ResetLog[320];   // Longer version, added to PMRESET.LOG
+static uint32_t rstdiag_magic __attribute__((section(".uninitialized_data")));
+static uint32_t rstdiag_count __attribute__((section(".uninitialized_data")));
+volatile uint32_t g_c0_alive_ms __attribute__((section(".uninitialized_data")));  // Last time the main loop was Ok
+
+// Freeze recorder : TIMER1 Alarm 0, at the highest priority, fires if the main loop does not re arm it for 2s.
+// It saves where Core 0 is stuck, then the watchdog restarts the board as usual.
+#define PM_HANG_MAGIC 0x48414E47u
+#define PM_HANG_NBT   10
+typedef struct { uint32_t magic, pc, lr, psr, exc, bt[PM_HANG_NBT]; } pm_hang_t;
+static volatile pm_hang_t pm_hang __attribute__((section(".uninitialized_data")));
+
+extern "C" void __attribute__((used)) __not_in_flash_func(pm_hang_record)(uint32_t *sp, uint32_t exc)
+{
+    timer1_hw->intr = 1u;
+    pm_hang.pc = sp[6]; pm_hang.lr = sp[5]; pm_hang.psr = sp[7]; pm_hang.exc = exc;
+    int n = 0;
+    // Return addresses still in the stack (Flash or RAM code, Thumb bit set)
+    for (uint32_t *p = sp + 8; n < PM_HANG_NBT && p < sp + 200 && (uint32_t)p < SRAM_END; p++) {
+        uint32_t v = *p;
+        if ((v & 1) && ((v >= 0x10000000u && v < 0x10080000u))) pm_hang.bt[n++] = v;
+    }
+    while (n < PM_HANG_NBT) pm_hang.bt[n++] = 0;
+    pm_hang.magic = PM_HANG_MAGIC;
+}
+
+static void __attribute__((naked)) __not_in_flash_func(pm_hang_isr)(void)
+{
+    __asm volatile(
+        " mov r1, lr \n"
+        " tst r1, #4 \n"
+        " ite eq \n"
+        " mrseq r0, msp \n"
+        " mrsne r0, psp \n"
+        " ldr r2, =pm_hang_record \n"
+        " bx r2 \n"
+        " .ltorg \n");
+}
+
+void pm_hang_arm()      // Called at every main loop turn
+{
+    static bool ready = false;
+    if (!ready) {
+        ready = true;
+        irq_set_exclusive_handler(TIMER1_IRQ_0, pm_hang_isr);
+        irq_set_priority(TIMER1_IRQ_0, 0);
+        hw_set_bits(&timer1_hw->inte, 1u);
+        irq_set_enabled(TIMER1_IRQ_0, true);
+    }
+    pm_hang.magic = 0;
+    timer1_hw->alarm[0] = timer1_hw->timerawl + 2000000u;
+}
+
+static void pm_reset_diag_capture()
+{
+    extern volatile uint32_t g_c0_bc_magic;
+    extern volatile uint8_t  g_c0_stage;
+    extern volatile uint8_t  g_c0_cmd;
+    uint32_t cr = powman_hw->chip_reset;
+    uint32_t wd = watchdog_hw->reason;
+    if (rstdiag_magic != PM_RSTDIAG_MAGIC) { rstdiag_magic = PM_RSTDIAG_MAGIC; rstdiag_count = 0; g_c0_alive_ms = 0; }
+      else rstdiag_count++;
+    crash_handler_init();
+    const crash_info_t *ci = crash_handler_get_info();
+
+    // Max 31 characters (Size of PM_Wifi.StatusStr)
+    int n = snprintf(PM_ResetInfo, sizeof PM_ResetInfo, "R%u %lX/%lX", (unsigned)(rstdiag_count & 0xFF),
+                     (unsigned long)(cr >> 16), (unsigned long)(wd & 3));
+    if (ci) n += snprintf(PM_ResetInfo + n, sizeof PM_ResetInfo - n, " F%lX", (unsigned long)ci->cy_faultFrame.pc);
+      else  n += snprintf(PM_ResetInfo + n, sizeof PM_ResetInfo - n, " t%lu", (unsigned long)(g_c0_alive_ms % 10000000u));
+    if (g_c0_bc_magic == 0xC0DE5742u) snprintf(PM_ResetInfo + n, sizeof PM_ResetInfo - n, " S%u C%02X", g_c0_stage, g_c0_cmd);
+    bool bc = (g_c0_bc_magic == 0xC0DE5742u);
+    snprintf(PM_ResetLog, sizeof PM_ResetLog, "R%lu reset=%lX wdog=%lX alive=%lums stage=%d cmd=%02X fault=%08lX lr=%08lX",
+             (unsigned long)rstdiag_count, (unsigned long)(cr >> 16), (unsigned long)(wd & 3), (unsigned long)g_c0_alive_ms,
+             bc ? (int)g_c0_stage : -1, bc ? g_c0_cmd : 0,
+             (unsigned long)(ci ? ci->cy_faultFrame.pc : 0), (unsigned long)(ci ? ci->cy_faultFrame.lr : 0));
+    if (pm_hang.magic == PM_HANG_MAGIC) {
+        int l = strlen(PM_ResetLog);
+        l += snprintf(PM_ResetLog + l, sizeof PM_ResetLog - l, " HANG pc=%08lX lr=%08lX psr=%08lX exc=%08lX bt",
+                      (unsigned long)pm_hang.pc, (unsigned long)pm_hang.lr, (unsigned long)pm_hang.psr, (unsigned long)pm_hang.exc);
+        for (int i = 0; i < PM_HANG_NBT && l < (int)sizeof PM_ResetLog - 12; i++)
+            l += snprintf(PM_ResetLog + l, sizeof PM_ResetLog - l, " %lX", (unsigned long)pm_hang.bt[i]);
+    }
+    pm_hang.magic = 0;
+    g_c0_alive_ms = 0;
+    g_c0_bc_magic = 0;
+}
+#endif
+
 int main(void)
 {
+#if PM_RESET_DIAG
+pm_reset_diag_capture();
+#endif
 
 
 #ifdef BOARD_WM10

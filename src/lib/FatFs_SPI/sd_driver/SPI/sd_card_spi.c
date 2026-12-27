@@ -387,9 +387,22 @@ another SD card could use the SPI during any gaps
 in the first SD card's utilization.
 However, these gaps are generally small.
 */
+// PICOMEM CHANGES HERE
+// SD Stream : Used for the BIOS disk access of more than one sector (See sd_stream_begin)
+static bool sd_stream_on = false;       // Use the multi block commands for the one block access
+static bool sd_stream_rd_open = false;  // A multi block read is in progress (The card stay selected)
+static uint32_t sd_stream_rd_next;      // Next sector sent by the card
+static int sd_stream_err = 0;           // First error seen when ending a multi block write
+static void sd_stream_rd_stop(sd_card_t *sd_card_p);
+
 static void sd_acquire(sd_card_t *sd_card_p) {
     sd_lock(sd_card_p);
-    sd_spi_acquire(sd_card_p);
+    if (sd_stream_rd_open) {  // End the read in progress, the card is already selected
+        sd_spi_lock(sd_card_p);
+        sd_stream_rd_stop(sd_card_p);
+    } else {
+        sd_spi_acquire(sd_card_p);
+    }
 }
 static void sd_release(sd_card_t *sd_card_p) {
     sd_spi_release(sd_card_p);
@@ -919,62 +932,109 @@ static block_dev_err_t in_sd_read_blocks(sd_card_t *sd_card_p, uint8_t *buffer,
     }
     return status;
 }
+// PICOMEM CHANGES HERE
+// Number of tries for one read/write, and the time after which no new try is started.
+// (One try can wait 2 x 2s, and the Core 0 watchdog resets the board after 8s)
+#define SD_RW_TRIES 8
+#define SD_RW_RETRY_MS 2000
+
+// Deselect/Select the card, to be sure that it is ready for a new command after an error
+static void sd_resync(sd_card_t *sd_card_p) {
+    sd_spi_release(sd_card_p);
+    sd_spi_acquire(sd_card_p);
+}
+
+// End the multi block read in progress
+static void sd_stream_rd_stop(sd_card_t *sd_card_p) {
+    sd_stream_rd_open = false;
+    // If the command is lost, the card continue to send : Try again
+    // (Illegal command means that the card is not sending data)
+    uint32_t start = millis();
+    for (int i = 0; i < 4 && millis() - start < SD_RW_RETRY_MS; i++) {
+        block_dev_err_t err = sd_cmd(sd_card_p, CMD12_STOP_TRANSMISSION, 0x0, false, 0);
+        if (SD_BLOCK_DEVICE_ERROR_NONE == err || SD_BLOCK_DEVICE_ERROR_UNSUPPORTED == err) break;
+    }
+}
+
+// Read one block with a multi block read kept open for the next one.
+// The card must stay selected between the blocks : Selecting it again send clocks, that
+// can lose the Start Block token.
+// Return false if it failed : The normal read (with retry) must then be used
+static bool sd_stream_read_block(sd_card_t *sd_card_p, uint8_t *buffer, uint32_t data_address) {
+    if (sd_card_p->state.m_Status & (STA_NOINIT | STA_NODISK)) return false;
+    if (data_address + 1 >= sd_card_p->state.sectors) return false;
+
+    if (sd_stream_rd_open && sd_stream_rd_next == data_address) {
+        sd_lock(sd_card_p);
+        sd_spi_lock(sd_card_p);
+    } else {
+        sd_acquire(sd_card_p);  // Does end the previous read
+        if (sd_card_p->spi_if_p->state.ongoing_mlt_blk_wrt) {
+            // Keep the error : it is for the data written before
+            block_dev_err_t err = stop_wr_tran(sd_card_p);
+            if (SD_BLOCK_DEVICE_ERROR_NONE != err && !sd_stream_err) sd_stream_err = err;
+        }
+        if (SD_BLOCK_DEVICE_ERROR_NONE !=
+            sd_cmd(sd_card_p, CMD18_READ_MULTIPLE_BLOCK, data_address, false, 0)) {
+            sd_stream_rd_stop(sd_card_p);
+            sd_release(sd_card_p);
+            return false;
+        }
+        sd_stream_rd_open = true;
+    }
+
+    bool ok = false;
+    if (sd_wait_token(sd_card_p, SPI_START_BLOCK)) {
+        sd_spi_transfer_start(sd_card_p, NULL, buffer, sd_block_size);
+        pm_audio_domix(false);
+        uint32_t timeout = calculate_transfer_time_ms(sd_card_p->spi_if_p->spi, sd_block_size);
+        if (sd_spi_transfer_wait_complete(sd_card_p, timeout)) {
+            uint16_t crc = sd_spi_read(sd_card_p) << 8;
+            crc |= sd_spi_read(sd_card_p);
+            ok = chk_crc16(buffer, sd_block_size, crc);
+        }
+    }
+    if (ok) {
+        sd_stream_rd_next = data_address + 1;
+        sd_spi_unlock(sd_card_p);  // Keep the card selected
+        sd_unlock(sd_card_p);
+    } else {
+        sd_stream_rd_stop(sd_card_p);
+        sd_release(sd_card_p);
+    }
+    return ok;
+}
+
 static block_dev_err_t sd_read_blocks(sd_card_t *sd_card_p, uint8_t *buffer,
                                       uint32_t data_address, uint32_t num_rd_blks) {
     TRACE_PRINTF("sd_read_blocks(0x%p, 0x%lx, 0x%lx)\n", buffer, data_address, num_rd_blks);
+    if (sd_stream_on && 1 == num_rd_blks) {
+        uint32_t stream_start = millis();
+        if (sd_stream_read_block(sd_card_p, buffer, data_address))
+            return SD_BLOCK_DEVICE_ERROR_NONE;
+        // The card does not answer : Don't wait more (Watchdog)
+        if (millis() - stream_start >= SD_RW_RETRY_MS)
+            return SD_BLOCK_DEVICE_ERROR_NO_RESPONSE;
+    }
     sd_acquire(sd_card_p);
-    unsigned retries = sd_timeouts.sd_command_retries;
+    unsigned retries = SD_RW_TRIES;
+    uint32_t start = millis();
     block_dev_err_t status;
     do {
         status = in_sd_read_blocks(sd_card_p, buffer, data_address, num_rd_blks);
         if (status != SD_BLOCK_DEVICE_ERROR_NONE) {
-            if (SD_BLOCK_DEVICE_ERROR_NONE !=
-                sd_cmd(sd_card_p, CMD12_STOP_TRANSMISSION, 0x0, false, 0))
-                return SD_BLOCK_DEVICE_ERROR_NO_RESPONSE;
+            // PICOMEM CHANGES HERE
+            // The CMD12 result is ignored : It is an illegal command after a single block
+            // read. Never return from here, the card must be released.
+            sd_cmd(sd_card_p, CMD12_STOP_TRANSMISSION, 0x0, false, 0);
+            sd_resync(sd_card_p);
         }
-    } while (--retries && status != SD_BLOCK_DEVICE_ERROR_NONE);
+    } while (status != SD_BLOCK_DEVICE_ERROR_NONE && --retries &&
+             millis() - start < SD_RW_RETRY_MS);
     sd_release(sd_card_p);
     return status;
 }
 
-/**
- * @brief Send the numbers of the well written (without errors) blocks.
- * 
- * This function sends the ACMD22 command to the SD card to get the number of
- * blocks that were successfully written without errors. It then reads the
- * response from the SD card and returns it.
- *
- * @param sd_card_p Pointer to the SD card object.
- * @param num_p Pointer to a variable to store the number of blocks.
- *
- * @return Block device error code. Returns SD_BLOCK_DEVICE_ERROR_NONE on success,
- *         SD_BLOCK_DEVICE_ERROR_NO_DEVICE if the SD card is not responding,
- *         SD_BLOCK_DEVICE_ERROR_CRC if there was a CRC error reading the response,
- *         SD_BLOCK_DEVICE_ERROR_PARAMETER if an invalid parameter was passed.
- */
-static block_dev_err_t get_num_wr_blocks(sd_card_t *sd_card_p, uint32_t *num_p) {
-    // Send the ACMD22 command to get the number of written blocks
-    block_dev_err_t err = sd_cmd(sd_card_p, ACMD22_SEND_NUM_WR_BLOCKS, 0, true, NULL);
-    
-    // If the command was not successful, return the error code
-    if (SD_BLOCK_DEVICE_ERROR_NONE != err) {
-        DBG_PRINTF("Didn't get a response from the disk\n");
-        return err;
-    }
-    
-    // Read the response from the SD card and store it in the num_p variable
-    err = read_bytes(sd_card_p, (uint8_t *)num_p, sizeof(uint32_t));
-    *num_p = __builtin_bswap32(*num_p);
-    
-    // If there was an error reading the response, return the error code
-    if (SD_BLOCK_DEVICE_ERROR_NONE != err) {
-        DBG_PRINTF("Couldn't read NUM_WR_BLOCKS response from disk\n");
-        return err;
-    }
-    
-    // Return success
-    return SD_BLOCK_DEVICE_ERROR_NONE;
-}
 
 /**
  * @brief Send a single block of data to the SD card.
@@ -1115,16 +1175,9 @@ static block_dev_err_t send_all_blocks(sd_card_t *sd_card_p, const uint8_t *buff
         sd_card_p->spi_if_p->state.cont_sector_wrt = *data_address_p;
         sd_card_p->spi_if_p->state.ongoing_mlt_blk_wrt = true;
     } else {
-        // sd_card_p->spi_if_p->state.n_wrt_blks_reqd cleared in stop_wr_tran
-        uint32_t n_wrt_blks_reqd = sd_card_p->spi_if_p->state.n_wrt_blks_reqd;
+        // PICOMEM CHANGES HERE
+        // sd_write_blocks does write all the blocks again, no need to know how many are Ok
         stop_wr_tran(sd_card_p); // Ignore return value
-        uint32_t nw;
-        block_dev_err_t err = get_num_wr_blocks(sd_card_p, &nw);
-        if (SD_BLOCK_DEVICE_ERROR_NONE == err) {
-            DBG_PRINTF("blocks_requested: %lu, NUM_WR_BLOCKS: %lu\n",
-                    n_wrt_blks_reqd, nw);
-            *num_wrt_blks_p = n_wrt_blks_reqd - nw;
-        }
     }
     return status;
 }
@@ -1204,6 +1257,8 @@ static block_dev_err_t stop_wr_tran(sd_card_t *sd_card_p) {
 
     if (false == sd_wait_ready(sd_card_p, sd_timeouts.sd_command)) {
         DBG_PRINTF("Card not ready yet\n");
+        sd_card_p->spi_if_p->state.n_wrt_blks_reqd = 0;
+        return SD_BLOCK_DEVICE_ERROR_NO_RESPONSE;  // PICOMEM CHANGES HERE
     }
 
     uint32_t stat = 0;
@@ -1237,7 +1292,8 @@ static block_dev_err_t write_block(sd_card_t *sd_card_p, const uint8_t *buffer,
     if (SD_BLOCK_DEVICE_ERROR_NONE != status) return status;
 
     // Write data
-    send_block(sd_card_p, buffer, SPI_START_BLOCK, sd_block_size);
+    // PICOMEM CHANGES HERE : Don't ignore a block rejected by the card
+    block_dev_err_t wr_status = send_block(sd_card_p, buffer, SPI_START_BLOCK, sd_block_size);
 
     /*
     Once the programming operation is completed, the
@@ -1254,6 +1310,21 @@ static block_dev_err_t write_block(sd_card_t *sd_card_p, const uint8_t *buffer,
     uint32_t stat = 0;
     status = sd_cmd(sd_card_p, CMD13_SEND_STATUS, 0, false, &stat);
 
+    return (SD_BLOCK_DEVICE_ERROR_NONE != wr_status) ? wr_status : status;
+}
+
+// PICOMEM CHANGES HERE
+// Write one block, with retry (Writing the same block again is safe)
+static block_dev_err_t write_block_retry(sd_card_t *sd_card_p, const uint8_t *buffer,
+                                         uint32_t const address) {
+    unsigned retries = SD_RW_TRIES;
+    uint32_t start = millis();
+    block_dev_err_t status;
+    do {
+        status = write_block(sd_card_p, buffer, address);
+        if (SD_BLOCK_DEVICE_ERROR_NONE != status) sd_resync(sd_card_p);
+    } while (SD_BLOCK_DEVICE_ERROR_NONE != status && --retries &&
+             millis() - start < SD_RW_RETRY_MS);
     return status;
 }
 /**
@@ -1299,20 +1370,38 @@ static block_dev_err_t sd_write_blocks(sd_card_t *sd_card_p, uint8_t const buffe
     // Acquire the SD card
     sd_acquire(sd_card_p);
 
-    block_dev_err_t status;
+    block_dev_err_t status = SD_BLOCK_DEVICE_ERROR_NONE;
 
-    // If writing only one block, use the optimized function
-    if (1 == num_wrt_blks) {
-        status = write_block(sd_card_p, buffer, data_address);
-    } else {
-        // If writing multiple blocks, retry the operation until it succeeds or reaches the maximum number of retries
-        unsigned retries = sd_timeouts.sd_command_retries;
-        do {
-            if (retries < sd_timeouts.sd_command_retries) DBG_PRINTF("Retrying\n");
-            status = in_sd_write_blocks(sd_card_p, &buffer, &data_address, &num_wrt_blks);
-            if (SD_BLOCK_DEVICE_ERROR_WRITE == status)
-                DBG_PRINTF("%s status=0x%x data_address=%lu num_wrt_blks=%lu\n", sd_get_drive_prefix(sd_card_p), status, data_address, num_wrt_blks);
-        } while (SD_BLOCK_DEVICE_ERROR_WRITE == status && --retries && num_wrt_blks);
+    // PICOMEM CHANGES HERE
+    // End a previous multi block write first if this one is not its continuation.
+    // An error here is for the previous data : Must be reported, not hidden by a retry.
+    if (sd_card_p->spi_if_p->state.ongoing_mlt_blk_wrt &&
+        ((1 == num_wrt_blks && !sd_stream_on) ||
+         sd_card_p->spi_if_p->state.cont_sector_wrt != data_address)) {
+        status = stop_wr_tran(sd_card_p);
+    }
+
+    if (SD_BLOCK_DEVICE_ERROR_NONE == status) {
+        // If writing only one block, use the optimized function
+        if (1 == num_wrt_blks && !sd_stream_on) {
+            status = write_block_retry(sd_card_p, buffer, data_address);
+        } else {
+            // The multi block write moves these, keep the original values for the retry
+            const uint8_t *wr_buffer = buffer;
+            uint32_t wr_address = data_address;
+            uint32_t wr_blks = num_wrt_blks;
+            uint32_t start = millis();
+            status = in_sd_write_blocks(sd_card_p, &wr_buffer, &wr_address, &wr_blks);
+            // (If the card does not answer, don't wait more : Watchdog)
+            if (SD_BLOCK_DEVICE_ERROR_NONE != status && millis() - start < SD_RW_RETRY_MS) {
+                // Write all the blocks of this request again, one by one
+                sd_resync(sd_card_p);
+                for (uint32_t i = 0; i < num_wrt_blks; i++) {
+                    status = write_block_retry(sd_card_p, buffer + i * sd_block_size, data_address + i);
+                    if (SD_BLOCK_DEVICE_ERROR_NONE != status) break;
+                }
+            }
+        }
     }
 
     // Release the SD card
@@ -1345,6 +1434,42 @@ static block_dev_err_t sd_sync(sd_card_t *sd_card_p) {
     if (sd_card_p->spi_if_p->state.ongoing_mlt_blk_wrt) status = stop_wr_tran(sd_card_p);
     sd_release(sd_card_p);
     return status;
+}
+
+// PICOMEM CHANGES HERE
+// ** SD Stream **
+// Between sd_stream_begin and sd_stream_end, the consecutive one block reads (or writes) are
+// done with only one multi block command, to avoid the card access time for each sector.
+// The data are still sent/received one block at a time, so it can be done during the PC copy.
+
+// End the multi block read/write in progress and release the card.
+// Must be called before using the SD SPI pins for something else (PSRAM)
+void sd_stream_flush(void) {
+    sd_card_t *sd_card_p = sd_get_by_num(0);
+    if (!sd_card_p) return;
+    if (!sd_stream_rd_open && !sd_card_p->spi_if_p->state.ongoing_mlt_blk_wrt) return;
+    sd_acquire(sd_card_p);  // Does end the read
+    if (sd_card_p->spi_if_p->state.ongoing_mlt_blk_wrt) {
+        block_dev_err_t err = stop_wr_tran(sd_card_p);
+        if (SD_BLOCK_DEVICE_ERROR_NONE != err && !sd_stream_err) sd_stream_err = err;
+    }
+    sd_release(sd_card_p);
+}
+
+void sd_stream_begin(void) {
+#if SD_STREAM && !(BOARD_WM10 || BOARD_WM20)  // Not if the SPI is shared with the W5500
+    sd_stream_flush();
+    sd_stream_err = 0;
+    sd_stream_on = true;
+#endif
+}
+
+// Return 0 if all the data written since sd_stream_begin are Ok
+int sd_stream_end(void) {
+    if (!sd_stream_on) return 0;
+    sd_stream_flush();
+    sd_stream_on = false;
+    return sd_stream_err;
 }
 
 /*!< Number of retries for sending CMDO */

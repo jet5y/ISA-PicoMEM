@@ -520,7 +520,9 @@ if (PROJECT_TYPE STREQUAL "TEST")
     USE_RTC=1
 
     USE_SDCARD=1            # 1 To enable SD Support
-    SD_CRC_ENABLED=0        # CRC off for speed. Real fix for the SD corruption was HW (short W5500 ribbon + WiFi power-down); CRC was the debug safety net. Set to 1 to make SPI transfer errors fail+retry (visible) instead of silent if SI ever regresses.
+    PM_RESET_DIAG=0         # DIAGNOSTIC: display the reason of the last PicoMEM start on the BIOS Wifi line
+    SD_STREAM=0             # 1: One SD command for a whole multi sector BIOS disk access (Faster)
+    SD_CRC_ENABLED=1        # SPI transfer errors are detected and retried. With 0, they are silent and corrupt the disk images (depends on the SD card)
 
 # - Defines for the rp2040 psram library (ian scott)
     PSRAM_ASYNC=1

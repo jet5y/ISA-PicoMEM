@@ -44,6 +44,8 @@ extern pio_spi_inst_t psram_spi;
 #include "pm_pccmd.h"
 #include "dev_audiomix.h"     // For Audio Pause / Resume
 
+extern "C" void sd_stream_flush(void);  // sd_card_spi.c : End the SD multi block access
+
 //PM File functions:
 #include "ff.h"
 
@@ -251,12 +253,13 @@ Bit8u imageDisk::Read_Sector(Bit32u head,Bit32u cylinder,Bit32u sector,void * da
 
 Bit8u imageDisk::Read_AbsoluteSector(Bit32u sectnum, void * data) {
 	Bit32u 	bytenum = sectnum * sector_size;
-    uint byteread;
+    uint byteread=0;
     FRESULT fr;
-	f_lseek(diskimg,bytenum);
-	fr = f_read(diskimg,data,sector_size,&byteread);
-	if (FR_OK != fr)
+	fr = f_lseek(diskimg,bytenum);
+	if (FR_OK == fr) fr = f_read(diskimg,data,sector_size,&byteread);
+	if ((FR_OK != fr) || (byteread != sector_size))
 	{
+	  diskimg->err = 0;  // FatFs refuses any new access after an error : Let the PC retry
 	  PM_ERROR("Fail: %d \n",fr);
 	  return 0x04;  //04h : sector not found/read error (BIOS error code)
 	}
@@ -278,14 +281,15 @@ Bit8u imageDisk::Write_Sector(Bit32u head,Bit32u cylinder,Bit32u sector,void * d
 
 Bit8u imageDisk::Write_AbsoluteSector(Bit32u sectnum, void *data) {
 	Bit32u 	bytenum = sectnum * sector_size;
-    uint bytewrite;
+    uint bytewrite=0;
     FRESULT fr;
 
 //PM_INFO("fwrite: pos %d - ",bytenum);
-	f_lseek(diskimg,bytenum);
-	fr = f_write(diskimg,data,sector_size,&bytewrite);
-	if (FR_OK != fr)
+	fr = f_lseek(diskimg,bytenum);
+	if (FR_OK == fr) fr = f_write(diskimg,data,sector_size,&bytewrite);
+	if ((FR_OK != fr) || (bytewrite != sector_size))
 	{
+	  diskimg->err = 0;  // FatFs refuses any new access after an error : Let the PC retry
 	  PM_ERROR("Fail: %d \n",fr);
 	  return 0x04;  //04h : sector not found/write error
 	}
@@ -1064,7 +1068,7 @@ if (mt_beg==MEM_EMS) mt_beg=0xFF;    // EMS > Slow Copy via CPU
 		    		}
 
 				// Copy to PSRAM
-				PM_PICO_EnablePSRAM();
+				sd_stream_flush(); PM_PICO_EnablePSRAM();
                 // Compute the address to use in PSRAM
 				uint32_t PSRAM_Addr;  			
                 if (mt_beg==MEM_EMS) PSRAM_Addr=EMS_Base[(PCBuffer_Start>>14)&0x03]+(PCBuffer_Start & 0x3FFF);	
@@ -1106,7 +1110,7 @@ if (mt_beg==MEM_EMS) mt_beg=0xFF;    // EMS > Slow Copy via CPU
 					 return CBRET_NONE;
 		    		}
 
-				PM_PICO_EnablePSRAM();
+				sd_stream_flush(); PM_PICO_EnablePSRAM();
 				PC_MemCopyW_512b(PC_DB_Start+BOffset,PCBuffer_Start);
 
 #if BOARD_WM10||BOARD_WM20||BOARD_PM15
@@ -1178,7 +1182,7 @@ if (mt_beg==MEM_EMS) mt_beg=0xFF;    // EMS > Slow Copy via CPU
 	  //  PM_INFO("C%d H%d S%d > LBA: %d ",(Bit32u)(reg_ch | ((reg_cl & 0xc0)<< 2)), (Bit32u)reg_dh, (Bit32u)((reg_cl & 63)),sect_lba);
 
 // ** The PC Copy the first Sector to the Buffer
-        PM_PICO_EnablePSRAM();  // First sector Copy is done with no SD Access at the same time
+        sd_stream_flush(); PM_PICO_EnablePSRAM();  // First sector Copy is done with no SD Access at the same time
 		PC_MemCopyW_512b(PCBuffer_Start,PC_DB_Start+BOffset);
         if (!PC_Wait_CMD_End_Disk()) return CBRET_NONE; // Wait until the PC finish a sector copy
         PM_EnableSD();
@@ -1227,7 +1231,7 @@ if (mt_beg!=MEM_RAM) mt_beg=MEM_NULL;  // Can go back to use Copy via the CPU
 			   if (mt_beg<=MEM_RAM) PC_MemCopyW_512b(PCBuffer_Start,PC_DB_Start+BOffset);	// PC RAM or Pico SRAM emulated RAM
 			      else
 				   {  // Using PSRAM : Need to re enable the PSRAM and Wait
-                     PM_PICO_EnablePSRAM();
+                     sd_stream_flush(); PM_PICO_EnablePSRAM();
 #if PM_PRINTF
 //         			 PM_INFO("!%x %x",PCBuffer_Start,PCBuffer_End);
                      PM_INFO("!");
@@ -1248,6 +1252,7 @@ if (mt_beg!=MEM_RAM) mt_beg=MEM_NULL;  // Can go back to use Copy via the CPU
 		     last_status = imageDiskList[drivenum]->Write_AbsoluteSector(sect_lba+sn, &PM_PTR_DISKBUFFER[WOffset]);
 		 if(last_status != 0x00) {
 		     PM_ERROR("HDD Write Error");
+		     reg_ah = last_status;
 		     reg_SetCF();
 		 	 return CBRET_NONE;
 			}
