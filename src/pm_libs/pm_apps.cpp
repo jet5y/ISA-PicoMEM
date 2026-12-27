@@ -107,6 +107,12 @@ void pm_app_bluetooth()
   PC_Setpos(DISP_X, y++);
   PC_printf("Bluetooth devices:");
 
+  if (PM_Config->EnableBT != 1) {
+    PC_Setpos(DISP_X, y);
+    PC_printf("Bluetooth is Off, see the Other page");
+    return;
+  }
+
   pm_bluetooth_scan_start();
   PC_Setpos(DISP_X, y++);
   PC_printf("Status: %s", pm_bluetooth_mouse_status());

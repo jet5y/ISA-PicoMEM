@@ -538,7 +538,7 @@ typedef struct PMCFG_t {
 	uint8_t  ColorPr;     // Menu Color Profile
 	uint8_t  UseRTC;
 	uint8_t  CDR_Attribute; // CD-ROM: bit 6 = USB vol (parity with HDD_Attribute; SD-only today). Was Spare2.
-	uint8_t  Spare3;
+	uint8_t  EnableBT;    // Bluetooth On/Off (BIOS "Other" page), needs a PC power off/on. Default 0. Was Spare3.
 	FSizeName_t CDR;      // CD ROM image name
 	char FDDPath[2][64];
     char HDDPath[4][64];

@@ -28,6 +28,7 @@
 #include "ne2000_backend.h"
 #include "../pm_debug.h"
 #include "pm_bluetooth_scan.h"
+#include "../pm_defines.h"
 #if PM_WEB
 #include "pm_webnet.h"
 #endif
@@ -103,18 +104,19 @@ void PM_RetryWifi(void)
                                                       : CYW43_AUTH_OPEN);
 }
 
-// 1 : Do not start the Wifi/Bluetooth chip if there is no wifi.txt
+// 1 : Do not start the Wifi/Bluetooth chip if there is no wifi.txt and Bluetooth is Off
 #define PM_WIFI_NEEDS_CFG 1
-// 0 : Do not start the Bluetooth part of the chip
-#define PM_BT_SCANNER 0
 
 uint8_t PM_ConnectWifi(void)
 {
     FIL WifiConfigFile;
     FRESULT fr;
 
+    // Off by default : Starting Bluetooth froze the Core 0 at some cold boots
+    bool bt_on = PM_Config->EnableBT == 1;
+
 #if PM_WIFI_NEEDS_CFG
-    if (f_stat("Wifi.txt", NULL) != FR_OK) {
+    if (!bt_on && f_stat("Wifi.txt", NULL) != FR_OK) {
         sprintf(PM_Wifi.StatusStr, "Off (No wifi.txt)");
         return 2;
     }
@@ -133,11 +135,9 @@ uint8_t PM_ConnectWifi(void)
 
     PM_INFO("cyw43_arch_enable_sta_mode();\n");
     cyw43_arch_enable_sta_mode();
-#if PM_BT_SCANNER
-    if (!pm_bluetooth_scan_init()) {
+    if (bt_on && !pm_bluetooth_scan_init()) {
         PM_ERROR("[BT] Scanner initialization failed\n");
     }
-#endif
     cyw43_wifi_set_up(&cyw43_state, CYW43_ITF_STA, true, CYW43_COUNTRY_CANADA);
     cyw43_wifi_get_mac(&cyw43_state, CYW43_ITF_STA, (uint8_t *)&PM_Wifi.cyw43_mac);
 

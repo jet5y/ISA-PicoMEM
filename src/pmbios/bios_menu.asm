@@ -381,6 +381,11 @@ BIOS_SubMenu4 DB 2,4,BK_G,1,'Wifi: ',0
               DB 3,11,BL_G,1,'USB Host :',0
               DB 3,12,BL_G,1,'USB Joystick  :',0
               DB 3,13,BL_G,1,'MM58167AN RTC :',0
+%if PM_VERSION=2
+              DB 3,14,BL_G,1,'Bluetooth     :',0
+              DB 40,14,BK_G,1,'- May freeze at startup. Power off',0
+              DB 42,15,BK_G,1,'and on after a change',0
+%endif
 			  
 ;              DB 3,14,BL_G,1,'SD  Speed (MHz) :',0
 ;              DB 3,15,BL_G,1,'RAM Speed (MHz) :',0
@@ -421,13 +426,20 @@ NE2000_PortList DW 6,0,0x300,0x320,0x340,0x360,0x380
 SD_Speed_List  DB 3,12,24,36  ; ! In Decimal
 RAM_Speed_List DB 4,80,100,120,130
 												
+%if PM_VERSION=2
+BIOS_SubMenu4_Nb EQU 5 ; Nb of Sub menu we can select -1
+%else
 BIOS_SubMenu4_Nb EQU 4 ; Nb of Sub menu we can select -1
+%endif
 											  
 BIOS_Sub4_Braket DB 11,7,1,4
                  DB 11,8,1,3
 				 DB 15,11,1,3
 				 DB 20,12,1,3				 
 				 DB 20,13,1,3
+%if PM_VERSION=2
+				 DB 20,14,1,3
+%endif
 ;				 DB 22,14,1,3
 ;				 DB 22,15,1,3
 				 DB 0xFF,0xFF
@@ -439,7 +451,7 @@ BIOS_Sub4_Coord  DB 10,7
                  DB 14,11
                  DB 19,12				 
                  DB 19,13				 
-                 DB 21,14
+                 DB 19,14
 				 DB 21,15
 
 NetType_XY        EQU 256*4+13   ; Network type value (None/Ethernet/WiFi/USB Eth)
@@ -451,15 +463,16 @@ Wifi_IRQ_Sel_XY   EQU 256*4+30
 EnableUSB_XY      EQU 256*11+16
 EnableJoy_XY      EQU 256*12+21 
 EnableRTC_XY      EQU 256*13+21
+EnableBT_XY       EQU 256*14+21
 
 SD_Speed_XY       EQU 256*14+23
 SD_Speed_rect_XY  EQU 256*12+30
 RAM_Speed_XY      EQU 256*15+23
 RAM_Speed_rect_XY EQU 256*12+30
 
-BIOS_SelectSub4 DW SEL_NE2000_Port,SEL_Wifi_IRQ,SEL_OnOff_Sub4,SEL_OnOff_Sub4,SEL_OnOff_Sub4 ;,SEL_SD_Speed,SEL_RAM_Speed
+BIOS_SelectSub4 DW SEL_NE2000_Port,SEL_Wifi_IRQ,SEL_OnOff_Sub4,SEL_OnOff_Sub4,SEL_OnOff_Sub4,SEL_OnOff_Sub4 ;,SEL_SD_Speed,SEL_RAM_Speed
 															   
-BIOS_Sub4Data   DW 0,0,PMCFG_EnableUSB,PMCFG_EnableJOY,PMCFG_RTC ;PMCFG_SD_Speed,PMCFG_RAM_Speed
+BIOS_Sub4Data   DW 0,0,PMCFG_EnableUSB,PMCFG_EnableJOY,PMCFG_RTC,PMCFG_EnableBT ;PMCFG_SD_Speed,PMCFG_RAM_Speed
 
 ;*********************************************
 ;**** Sub Menu 5 Definitions (Other)      ****
@@ -1405,6 +1418,12 @@ Disp_Sub4OnOff:
 	MOV DX,EnableRTC_XY
 	MOV AL,CS:[PMCFG_RTC]
 	CALL DISPLAY_OnOff_xy
+
+%if PM_VERSION=2
+	MOV DX,EnableBT_XY
+	MOV AL,CS:[PMCFG_EnableBT]
+	CALL DISPLAY_OnOff_xy
+%endif
 
 	RET ; Disp_Sub4OnOff End
 

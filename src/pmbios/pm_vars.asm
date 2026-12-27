@@ -218,7 +218,7 @@ PMCFG_MMBPort    DW 0
 PMCFG_ColorPr    DB 0 	      ; Menu Color Profile
 PMCFG_RTC        DB 0         ; Real time Clock config
 PMCFG_Spare2     DB 0
-PMCFG_Spare3     DB 0
+PMCFG_EnableBT   DB 0         ; Bluetooth On/Off (Was Spare3)
 PMCFG_CDRSize    DW 0 		  ; [220] CDR Image files  Not size, but file format infos
 PMCFG_CDRName    DB '             ',0 ; [234]
 PMCFG_FDD0_PATH  DB 64 DUP (0)
