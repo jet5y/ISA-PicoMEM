@@ -1382,11 +1382,15 @@ Return: CF set on error
 		// On a PS/2 DOS treats the 1.44M drive as having a change line and
 		// trusts this over any re-read heuristic, so this is the only channel
 		// that makes a live screenpad swap visible here. (2026-07-04)
-		if (drivenum < 2 && g_fdd_media_changed[drivenum])
+		// CF must be SET with 06h: DOS tests only the carry flag here, so 06h
+		// with CF clear is taken as "not changed".
+		if (drivenum < 2 && g_fdd_media_changed[drivenum]) {
 			reg_ah = 0x06;
-		else
+			reg_SetCF();
+		} else {
 			reg_ah = 0x00;
-		reg_ClearCF();
+			reg_ClearCF();
+		}
 		break;
 		case 0x15: /* Get Disk Type */
 /*	 Read DASD Type (XT BIOS from 1/10/86 & newer)

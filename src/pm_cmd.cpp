@@ -76,6 +76,7 @@ If not, see <https://www.gnu.org/licenses/>.
 
 //DOSBOX Code
 #include "dosbox/bios_disk.h"
+extern volatile uint8_t g_fdd_media_changed[2];  // bios_disk.cpp: INT 13h "disk changed" flags
 #include "bios_wrappers/bios_int13h.h"
 #include "bios_wrappers/bios_int21h.h"
 
@@ -1937,6 +1938,9 @@ watchdog_disable();
      break;
      
     case CMD_HDD_Mount :  // CMD: Mount the HDD images  
+     // Sent only at boot, right after CMD_FDD_Mount: the boot disk is not a "changed"
+     // disk, and the first boot sector read must not fail with error 06h.
+     g_fdd_media_changed[0] = g_fdd_media_changed[1] = 0;
      if (PM_EnableSD())
       {
        char imgpath[64+26];

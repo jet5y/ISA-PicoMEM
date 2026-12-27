@@ -275,6 +275,9 @@ static void pm_load_rom_file(uint32_t addr, const char *romname)
     }
 }
 
+// INT 13h "disk changed" flag, one per floppy slot (see bios_disk.cpp)
+extern volatile uint8_t g_fdd_media_changed[2];
+
 // * Mount floppy for Int13h
 // * All the Files must be closed before ( FDDfile[] )
 uint8_t pm_mountfddimage(char *diskfilename, uint8_t fddnumber)
@@ -310,6 +313,17 @@ uint8_t pm_mountfddimage(char *diskfilename, uint8_t fddnumber)
 		     return 0x03;
 	       }
   // Don't need to set the Geometry for Floppy (Done in the imageDisk init)
+
+  // Tell DOS the disk changed when the slot receives another image. Every mount
+  // path comes here (Ctrl+Shift+F2/F3, front panel, screenpad, boot). Remounting
+  // the same image is not a change: CMD_FDD_Mount always remounts both slots.
+  // The boot mount is cancelled by CMD_HDD_Mount.
+  static char last_image[2][96];
+  if (fddnumber < 2 && strncmp(last_image[fddnumber], diskfilename, sizeof last_image[0] - 1))
+     {
+      strncpy(last_image[fddnumber], diskfilename, sizeof last_image[0] - 1);
+      g_fdd_media_changed[fddnumber] = 1;
+     }
 
   return 0;
 	}
