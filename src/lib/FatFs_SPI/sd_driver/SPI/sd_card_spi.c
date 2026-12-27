@@ -1457,7 +1457,7 @@ void sd_stream_flush(void) {
 }
 
 void sd_stream_begin(void) {
-#if SD_STREAM && !(BOARD_WM10 || BOARD_WM20)  // Not if the SPI is shared with the W5500
+#if SD_STREAM && BOARD_PM20  // Not if the SPI is shared (W5500, SPI PSRAM)
     sd_stream_flush();
     sd_stream_err = 0;
     sd_stream_on = true;

@@ -160,10 +160,12 @@ uint8_t PM_ConnectWifi(void)
     }
     PM_Wifi.WIFI_KEY[0] = '\0';
     char web_password[64] = "";              // Third line, no web page if missing
+    char time_zone[24] = "";                 // Fourth line, UTC if missing (pm_clock.h)
     bool got_ssid = cyw43be_line(PM_Wifi.WIFI_SSID, sizeof PM_Wifi.WIFI_SSID,
                                  &WifiConfigFile);
     if (got_ssid && cyw43be_line(PM_Wifi.WIFI_KEY, sizeof PM_Wifi.WIFI_KEY, &WifiConfigFile)) {
-        cyw43be_line(web_password, sizeof web_password, &WifiConfigFile);
+        if (cyw43be_line(web_password, sizeof web_password, &WifiConfigFile))
+            cyw43be_line(time_zone, sizeof time_zone, &WifiConfigFile);
     }
     f_close(&WifiConfigFile);
     if (got_ssid) {
@@ -179,7 +181,7 @@ uint8_t PM_ConnectWifi(void)
             sleep_us(1000);  // tiny gap before changing power-save mode
             cyw43_wifi_pm(&cyw43_state, CYW43_NO_POWERSAVE_MODE);
 #if PM_WEB
-            pm_webnet_start(PM_Wifi.cyw43_mac, web_password);
+            pm_webnet_start(PM_Wifi.cyw43_mac, web_password, time_zone);
 #endif
         } else {
             PM_ERROR("[WIFI] Missing SSID");

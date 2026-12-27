@@ -32,6 +32,7 @@ else()
             ${CMAKE_CURRENT_LIST_DIR}/../pm_web/web_server.c
             ${CMAKE_CURRENT_LIST_DIR}/../pm_web/web_util.c
             ${CMAKE_CURRENT_LIST_DIR}/../pm_web/web_floppy.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/../pm_web/pm_clock.cpp
             ${PICO_SDK_PATH}/lib/lwip/src/netif/ethernet.c
         )
         target_include_directories(ne2000 INTERFACE ${CMAKE_CURRENT_LIST_DIR}/../pm_web)

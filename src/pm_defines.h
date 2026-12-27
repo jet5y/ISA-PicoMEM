@@ -190,6 +190,10 @@ If not, see <https://www.gnu.org/licenses/>.
 // Status: STAT_READY on success, STAT_CMDERROR on I2C failure.
 #define CMD_RTC_Get        0xA0
 #define CMD_RTC_Set        0xA1
+// Date/Time from the Internet, returned in CmdDataL/CmdDataH (PMTIME.COM). CmdDataL is the value to read :
+//  0: Read the clock. L: 0 Off, 1 Not received yet, 2 Ok  H: 1/100 s
+//  1: Year (Word)  2: L Month H Day  3: L Hour H Minute  4: L Second H Day of the week (0: Sunday)
+#define CMD_GetTime        0xA2
 #define RTC_BUF_OFFS       0x1F00     // 7-byte RTC buffer in DPRAM
 #define RTC_BUF_SIZE       7
 

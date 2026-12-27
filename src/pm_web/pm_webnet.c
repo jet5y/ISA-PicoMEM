@@ -4,6 +4,7 @@
  */
 #include "pm_webnet.h"
 #include "web_server.h"
+#include "pm_clock.h"
 #include <stdio.h>
 #include <string.h>
 #include "pico/cyw43_arch.h"
@@ -76,7 +77,7 @@ static err_t if_init(struct netif *n)
     return ERR_OK;
 }
 
-bool pm_webnet_start(const uint8_t mac[6], const char *password)
+bool pm_webnet_start(const uint8_t mac[6], const char *password, const char *zone)
 {
     if (started || !password[0]) return false;
     lwip_init();
@@ -87,6 +88,7 @@ bool pm_webnet_start(const uint8_t mac[6], const char *password)
     netif_set_status_callback(&web_if, on_status);
     netif_set_up(&web_if);
     if (dhcp_start(&web_if) != ERR_OK || !web_server_start(password)) return false;
+    pm_clock_start(zone);
     __dmb();
     started = true;
     return true;
@@ -112,6 +114,7 @@ void pm_webnet_poll(void)
         rx_tail = t + 1;
     }
     sys_check_timeouts();
+    pm_clock_poll(up && our_ip);
     web_server_poll();
 }
 

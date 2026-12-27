@@ -521,7 +521,7 @@ if (PROJECT_TYPE STREQUAL "TEST")
 
     USE_SDCARD=1            # 1 To enable SD Support
     PM_RESET_DIAG=0         # DIAGNOSTIC: display the reason of the last PicoMEM start on the BIOS Wifi line
-    SD_STREAM=0             # 1: One SD command for a whole multi sector BIOS disk access (Faster)
+    SD_STREAM=1             # 1: One SD command for a whole multi sector BIOS disk access (Faster, PicoMEM 2.0 only)
     SD_CRC_ENABLED=1        # SPI transfer errors are detected and retried. With 0, they are silent and corrupt the disk images (depends on the SD card)
 
 # - Defines for the rp2040 psram library (ian scott)

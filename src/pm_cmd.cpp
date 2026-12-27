@@ -23,6 +23,7 @@ If not, see <https://www.gnu.org/licenses/>.
 
 #if PM_WEB
 #include "pm_webnet.h"
+#include "pm_clock.h"
 #endif
 #include <stdio.h>
 #include <string.h>
@@ -1529,6 +1530,25 @@ void PM_ExecCMD()
 #else
       PM_Status=STAT_CMDERROR;
 #endif
+      break;
+
+   case CMD_GetTime	:   // CMD: 0xA2  Date/Time from the Internet
+     {
+#if PM_WEB
+      static pm_clock_time_t now;      // The values are for the time of the last read 0
+      switch (PM_CmdDataL)
+       {
+        case 0  : PM_CmdDataL=pm_clock_get(&now); PM_CmdDataH=now.centi; break;
+        case 1  : PM_CmdDataL=now.year & 0xFF; PM_CmdDataH=now.year >> 8; break;
+        case 2  : PM_CmdDataL=now.month; PM_CmdDataH=now.day; break;
+        case 3  : PM_CmdDataL=now.hour; PM_CmdDataH=now.min; break;
+        default : PM_CmdDataL=now.sec; PM_CmdDataH=now.wday; break;
+       }
+#else
+      PM_CmdDataL=0;
+#endif
+      PM_Status=STAT_READY;
+     }
       break;
 
    case CMD_Audio_Status :  // CMD: 0x7D  Fill the audio status buffer (37 bytes)

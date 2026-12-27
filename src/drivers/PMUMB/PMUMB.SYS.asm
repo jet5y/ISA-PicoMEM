@@ -71,6 +71,9 @@
 		fpRH_BreakAddress		equ		14
 		fpRH_CommandLine		equ		18
 
+		PMMAP_OFFS				equ		40DCh	; PMCFG_PM_MMAP in the PicoMEM BIOS (pm_vars.asm)
+		PMPARAM_OFFS			equ		4376h	; PCCR_Param, to check that the BIOS is the expected one
+
 
 		org 0
 
@@ -405,12 +408,22 @@ Install:
 
 		mov		dx, s$ParamError
 		xor		ax, ax
-		jmp		SHORT StoreBreakPointer
+		jmp		StoreBreakPointer
+
+.AutoError:
+		pop		ds						; DS = CS
+		xor		ax, ax
+		jmp		StoreBreakPointer
 
 .EndOfLineEncountered:
 		test	ah, ah
-		jz		SHORT .ParameterError	; No parameters at all
-
+		jnz		SHORT .ListDone
+		push	cs
+		pop		ds
+		call	AutoList				; No parameters at all : Use the PicoMEM memory map
+		mov		dx, s$NoMemory
+		jz		SHORT .AutoError
+.ListDone:
 		pop		ds						; DS = CS
 
 		mov		WORD [bx], 0			; End of Free UMBs block marker
@@ -467,6 +480,129 @@ Install:
 wOffsetBreakpoint:
 		dw		Install					; Default breakpoint offset is Install
 
+		jmp		StoreBreakPointer
+
+; Make the list of UMBs at CS:BX from the memory map of the PicoMEM (C000 to F000, 16K blocks)
+; Return BX: End of the list (Without the end marker), ZF=1 if there is none
+
+AutoList:
+		push	es
+		push	di
+		push	bp
+		mov		bp, bx					; Start of the list
+		push	bp
+		push	bx
+		mov		ax, 6000h				; PicoMEM BIOS segment
+		mov		dx, 1234h
+		int		13h
+		mov		es, bx
+		mov		ax, 6003h				; CX: Offset of its command parameters
+		xor		bx, bx
+		xor		cx, cx
+		mov		dx, 1234h
+		int		13h
+		pop		bx
+		pop		bp
+		cmp		cx, PMPARAM_OFFS		; Unknown PicoMEM BIOS
+		jne		SHORT .End
+		mov		si, PMMAP_OFFS+48		; C000
+		mov		dx, 0C000h
+.Next:
+		mov		al, [es:si]
+		inc		si
+		cmp		al, 1					; Fast RAM
+		je		SHORT .Ram
+		cmp		al, 16					; PSRAM
+		jne		SHORT .Skip
+.Ram:
+		call	IsRam					; The map is what was asked, the PicoMEM may have less
+		jne		SHORT .Skip
+		cmp		bx, bp
+		je		SHORT .New
+		mov		ax, [cs:bx-4]			; Follows the previous one ?
+		add		ax, [cs:bx-2]
+		cmp		ax, dx
+		jne		SHORT .New
+		add		WORD [cs:bx-2], 400h
+		jmp		SHORT .Skip
+.New:
+		mov		[cs:bx], dx
+		mov		WORD [cs:bx+2], 400h
+		add		bx, 4
+.Skip:
+		add		dx, 400h
+		cmp		dx, 0F000h
+		jne		SHORT .Next
+
+		mov		si, bp					; Display them
+.Show:
+		cmp		si, bx
+		je		SHORT .End
+		mov		ax, [cs:si]
+		mov		di, s$BlockFrom
+		call	Hex4
+		mov		ax, [cs:si]
+		add		ax, [cs:si+2]
+		mov		di, s$BlockTo
+		call	Hex4
+		mov		dx, s$Block
+		mov		ah, 9
+		int		21h
+		add		si, 4
+		jmp		SHORT .Show
+.End:
+		cmp		bx, bp
+		pop		bp
+		pop		di
+		pop		es
+		ret
+
+; Test the first and last word of the 16K at segment DX (Their content is kept). ZF=1 if it is RAM
+IsRam:
+		push	ds
+		push	si
+		push	di
+		mov		ds, dx
+		mov		si, [0]
+		mov		di, [3FFEh]
+		mov		WORD [0], 55AAh
+		mov		WORD [3FFEh], 0C33Ch
+		cmp		WORD [0], 55AAh
+		jne		SHORT .End
+		cmp		WORD [3FFEh], 0C33Ch
+		jne		SHORT .End
+		mov		WORD [0], 0AA55h
+		mov		WORD [3FFEh], 3CC3h
+		cmp		WORD [0], 0AA55h
+		jne		SHORT .End
+		cmp		WORD [3FFEh], 3CC3h
+.End:
+		mov		[0], si					; Does not change the flags
+		mov		[3FFEh], di
+		pop		di
+		pop		si
+		pop		ds
+		ret
+
+Hex4:									; AX to 4 digits at CS:DI
+		mov		cx, 4
+.Digit:
+		push	cx
+		mov		cl, 4
+		rol		ax, cl
+		pop		cx
+		push	ax
+		and		al, 0Fh
+		add		al, 90h
+		daa
+		adc		al, 40h
+		daa
+		mov		[cs:di], al
+		inc		di
+		pop		ax
+		loop	.Digit
+		ret
+
 StoreBreakPointer:
 		les		bx, [fpRequestHeader]
 		mov		[es:bx+fpRH_BreakAddress], ax
@@ -490,5 +626,9 @@ s$PMFound       db  ' > PicoMEM Found $'
 s$PMNotFound    db  ' > Error: PicoMEM Not Found',0Dh,0Ah,0Ah,'$'
 s$Installed		db	' > Installed!',0Dh,0Ah,0Ah,'$'
 s$NotInstalled	db	' > Not Installed!  UMBs Managed Already!',0Dh,0Ah,0Ah,'$'
+s$NoMemory		db	' > Not Installed!  No PicoMEM memory found from C000 to F000 (See its Memory page)',0Dh,0Ah,0Ah,'$'
+s$Block			db	'   '
+s$BlockFrom		db	'0000-'
+s$BlockTo		db	'0000',0Dh,0Ah,'$'
 s$ParamError	db	' > Not Installed!  Invalid Command Line!',0Dh,0Ah,0Ah,'$'
 

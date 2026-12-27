@@ -6,7 +6,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-bool pm_webnet_start(const uint8_t mac[6], const char *password);
+bool pm_webnet_start(const uint8_t mac[6], const char *password, const char *zone);
 void pm_webnet_poll(void);                                // From the main loop only
 void pm_webnet_link(bool up);                             // From the Wifi driver (IRQ)
 bool pm_webnet_rx(const uint8_t *frame, size_t len);      // From the Wifi driver (IRQ), true if the frame is not for DOS
