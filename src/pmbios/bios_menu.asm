@@ -33,6 +33,7 @@ BK_G  EQU 0x70  ;Black on Grey
 BL_G  EQU 0x71  ;Blue on Grey    Not working on most of the Mono screens					   
 ;BL_G  EQU 0x70 ;Blue on Grey :  Fix to Black on grey for mono screens											 
 R_G   EQU 0x74  ;Red on Grey
+W_B   EQU 0x1F  ;White on Blue
 
 ; Blue is not visible on some mono display
 
@@ -115,36 +116,52 @@ BIOS_Sub0Data   DW PMCFG_FastBoot
 ;*****************************************
 ;**** Sub Menu 1 Definitions (Memory) ****
 ;*****************************************
-BIOS_SubMenu1 DB 3,8,BL_G,1,'EMS  Port:',0
-              DB 3,9,BL_G,1,'EMS  Addr:',0
-              DB 3,10,BL_G,1,'PM RAM Extension :',0
-              DB 3,11,BL_G,1,'PSRAM  Extension :',0
-			  
-              DB 3,13,BL_G,1,'Ignore Video Segment:',0
-              DB 3,14,BL_G,1,'Maximize Conv MEM   :',0
-			  
-              DB 3,19,BK_G,1,'The Memory map show one Char per 16kB :',0			  
-              DB 3,20,BL_G,1,'Computer Memory - S:System V:Video R:ROM',0
-              DB 3,21,BL_G,1,'PicoMEM  Memory - B:BIOS   M:RAM   P:PSRAM  E:EMS  0/1:ROM Bank',0
+BIOS_SubMenu1 DB 3,9,BL_G,1,'Quick setup:',0
+              DB 3,11,BL_G,1,'Fast RAM, up to     KB',0
+              DB 3,12,BL_G,1,'Slower RAM (PSRAM)',0
+              DB 3,13,BL_G,1,'Skip video area A000-BFFF',0
+              DB 3,14,BL_G,1,'Allow more than 640 KB',0
+              DB 3,15,BL_G,1,'EMS port',0
+              DB 3,16,BL_G,1,'EMS address',0
+
+              DB 3,18,BK_G,1,'In DOS, upper memory needs PMUMB.SYS and EMS needs PMEMM.EXE',0
+              DB 3,20,BK_G,1,'Map, 16 KB each:  PC      S:System RAM  V:Video     R:ROM  -:Free',0
+              DB 21,21,BK_G,1,'PicoMEM M:Fast RAM    P:Slower RAM  E:EMS  B:BIOS',0
               DB 0xFF,0xFF
-			  
-BIOS_Sub1_Braket DB 15,8,2,4    ; EMS Port /Addr
-                 DB 23,10,2,3   ; PM / PSRAM
-				 DB 26,13,2,3   ; Ignore Video/ Maximize
-;                 DB 15,16,1,19  ; ROM0 File
-;                 DB 15,17,1,19  ; ROM1 File
+
+BIOS_Sub1_Braket DB 30,9,1,18   ; Quick setup
+                 DB 30,11,4,3   ; PM / PSRAM / Video / More than 640
+                 DB 30,15,2,4   ; EMS Port / Addr
 				 DB 0xFF,0xFF
 
-BIOS_Sub1_Coord DB 14,8
-                DB 14,9
-                DB 22,10
-				DB 22,11
-				DB 25,13
-				DB 25,14				
-;				DB 14,16 ; ROM0
-;				DB 14,17
+BIOS_Sub1_Coord DB 29,9
+                DB 29,11
+                DB 29,12
+                DB 29,13
+                DB 29,14
+                DB 29,15
+                DB 29,16
 
-BIOS_SubMenu1_Nb EQU 5  ; Nb of Sub menu we can select -1
+BIOS_SubMenu1_Nb EQU 6  ; Nb of Sub menu we can select -1
+
+; Quick setup : Bit 0: PMRAM, Bit 1: PSRAM, Bit 2: EMS
+PRESET_NB    EQU 5
+Preset_Bits  DB 0,1,3,4,7
+Preset_Names DW STR_Pre0,STR_Pre1,STR_Pre2,STR_Pre3,STR_Pre4,STR_Pre5
+STR_Pre0 DB 'Off               ',0
+STR_Pre1 DB 'Fast RAM          ',0
+STR_Pre2 DB 'Fast + slower RAM ',0
+STR_Pre3 DB 'EMS only          ',0
+STR_Pre4 DB 'All RAM + EMS     ',0
+STR_Pre5 DB 'Custom            ',0
+
+BIOS_Totals  DB 2,7,W_B,0,75,' '
+             DB 3,7,W_B,1,'You will have: ',0
+             DB 0xFF,0xFF
+STR_TotConv  DB ' KB conventional + ',0
+STR_TotUpper DB ' KB upper + ',0
+STR_TotNoEMS DB 'no EMS',0
+STR_TotEMS   DB '4 MB EMS',0
 
 MKE_Port_List DW 3,0,0x250,0x260,0x270
 ROM_Addr_List DW 6,0xC000,0xC800,0xD000,0xD800,0xE000,0xE800
@@ -156,20 +173,22 @@ EMS_Port_List DW 5,0,0x268,0x288,0x298,0x2A8
 ROM0_NameXY  EQU 256*16+16
 ROM1_NameXY  EQU 256*17+16
 
-MEMAList_XY     EQU 256*8+46  ; ROM/EMS
-MEMAListRect_XY EQU 256*7+44
-EMSPort_XY		EQU 256*8+16
-EMSAddr_XY      EQU 256*9+16
-PMRAM_XY        EQU 256*10+24
-PSRAM_XY        EQU 256*11+24
-IgnoreVideo_XY  EQU 256*13+27
-MaxConv_XY		EQU 256*14+27
+MEMAList_XY     EQU 256*11+54  ; ROM/EMS
+MEMAListRect_XY EQU 256*10+52
+Preset_XY       EQU 256*9+31
+MaxPMRAM_XY     EQU 256*11+19
+EMSPort_XY		EQU 256*15+31
+EMSAddr_XY      EQU 256*16+31
+PMRAM_XY        EQU 256*11+31
+PSRAM_XY        EQU 256*12+31
+IgnoreVideo_XY  EQU 256*13+31
+MaxConv_XY		EQU 256*14+31
 ROMList_XY      EQU 256*8+46
 ROMListRect_XY  EQU 256*7+44
 ROM0_Menuindex  EQU 6
 
-BIOS_SelectSub1 DW SEL_EMSPort,SEL_EMSAddr,SEL_OnOff_PMRAM,SEL_OnOff_PSRAM,SEL_OnOff_Mem,SEL_OnOff_Mem ;,SEL_ROMImages,SEL_ROMImages
-BIOS_Sub1Data   DW 0,SEL_EMSAddr,PMCFG_PMRAM_Ext,PMCFG_PSRAM_Ext,PMCFG_IgnoreAB,PMCFG_Max_Conv ;,PMCFG_ROM0Size,PMCFG_ROM1Size
+BIOS_SelectSub1 DW SEL_Preset,SEL_OnOff_PMRAM,SEL_OnOff_PSRAM,SEL_OnOff_Mem,SEL_OnOff_Mem,SEL_EMSPort,SEL_EMSAddr ;,SEL_ROMImages,SEL_ROMImages
+BIOS_Sub1Data   DW 0,PMCFG_PMRAM_Ext,PMCFG_PSRAM_Ext,PMCFG_IgnoreAB,PMCFG_Max_Conv,0,0 ;,PMCFG_ROM0Size,PMCFG_ROM1Size
 
 T_Y	EQU 3
 
@@ -182,10 +201,10 @@ BIOS_Sub1_MemtableText DB 23,T_Y,BL_G,1,'Conventional',0
               DB 60,T_Y,BL_G,1,'ROM/EMS',0
               DB 0xFF,0xFF
 
-BIOS_PSROff   DB 30,8,R_G,1,'EMS/PSRAM not available',0
+BIOS_PSROff   DB 3,17,R_G,1,'PSRAM not working: No slower RAM and no EMS',0
 			  DB 0xFF,0xFF
 
-BIOS_NoEMSSeg DB 30,8,R_G,1,'No RAM (Segment D/E) available for EMS',0
+BIOS_NoEMSSeg DB 3,17,R_G,1,'EMS not possible: Segments D000 and E000 are both in use',0
 			  DB 0xFF,0xFF
 
 ;*****************************************
@@ -954,6 +973,14 @@ Display_Sub1:   ; Memory Menu
 
 ; Display ROM Names
 
+    MOV DX,MaxPMRAM_XY		; Maximum size of the fast RAM
+	CALL BIOS_SetCursorPosDX
+	MOV AL,[PMCFG_MAX_PMRAM]
+	MOV AH,16
+	MUL AH
+	MOV BL,BL_G
+	CALL BIOS_PrintAX_Dec
+
 	CALL Disp_EMSInfos
     CALL Disp_RAMOnOff
 ;	CALL Disp_ROMNames
@@ -1056,7 +1083,107 @@ Disp_RAMOnOff_PSRAMOk:
 	MOV DX,MaxConv_XY
 	MOV AL,CS:[PMCFG_Max_Conv]
 	CALL DISPLAY_OnOff_xy	
+
+; Name of the quick setup
+	MOV DX,Preset_XY
+	CALL BIOS_SetCursorPosDX
+	CALL Get_Preset
+	SHL BX,1
+	MOV SI,[Preset_Names+BX]
+	MOV BL,BK_G
+	CALL BIOS_Printstrc
+
+; Memory the PC will have with these settings
+	MOV SI,BIOS_Totals
+	CALL BIOS_PrintScreenBloc
+	CALL Get_ConvTotal
+	MOV BL,W_B
+	CALL BIOS_PrintAX_Dec
+	MOV SI,STR_TotConv
+	MOV BL,W_B
+	CALL BIOS_Printstrc
+
+	XOR AX,AX
+	MOV SI,PMCFG_PM_MMAP+48		; Count the RAM added in C000-FFFF
+	MOV CX,16
+Count_Upper:
+	CMP byte [SI],MEM_RAM
+	JE Count_Upper_Add
+	CMP byte [SI],MEM_PSRAM
+	JNE Count_Upper_Next
+Count_Upper_Add:
+	ADD AX,16
+Count_Upper_Next:
+	INC SI
+	LOOP Count_Upper
+	MOV BL,W_B
+	CALL BIOS_PrintAX_Dec
+	MOV SI,STR_TotUpper
+	MOV BL,W_B
+	CALL BIOS_Printstrc
+
+	MOV SI,STR_TotNoEMS
+	CMP byte [PMCFG_EMS_Port],0
+	JE Disp_NoEMSTotal
+	MOV SI,STR_TotEMS
+Disp_NoEMSTotal:
+	CALL BIOS_Printstrc
 	RET ; Disp_RAMOnOff End
+
+; Conventional memory size after the Boot : Same rules as PM_FinalConfig
+; Output : AX in KB
+Get_ConvTotal:
+	MOV AX,[PC_MEM]
+	TEST AL,0Fh					; Not a multiple of 16KB : Not changed
+	JNZ Get_ConvTotal_End
+	CMP byte [BV_PC_Model],0	; Tandy / PC Junior : Detected by the BIOS
+	JNE Get_ConvTotal_End
+	PUSH AX
+	CALL MEM_GetMaxConv
+	POP BX
+	CMP AX,16
+	JA Get_ConvTotal_Ok
+	MOV AX,BX
+	RET
+Get_ConvTotal_Ok:
+	CMP AX,640
+	JB Get_ConvTotal_End
+	CMP byte [PMCFG_Max_Conv],1
+	JE Get_ConvTotal_End
+	MOV AX,640
+Get_ConvTotal_End:
+	RET
+
+; Find the quick setup matching the current settings
+; Output : BX : Index, PRESET_NB if Custom
+Get_Preset:
+	MOV BX,PRESET_NB
+	CMP byte [PMCFG_IgnoreAB],1
+	JNE Get_Preset_End
+	CMP byte [PMCFG_Max_Conv],0
+	JNE Get_Preset_End
+	XOR AL,AL
+	CMP byte [PMCFG_PMRAM_Ext],AL
+	JE Get_Preset_NoPMRAM
+	OR AL,1
+Get_Preset_NoPMRAM:
+	CMP byte [PMCFG_PSRAM_Ext],0
+	JE Get_Preset_NoPSRAM
+	OR AL,2
+Get_Preset_NoPSRAM:
+	CMP byte [PMCFG_EMS_Port],0
+	JE Get_Preset_NoEMS
+	OR AL,4
+Get_Preset_NoEMS:
+	XOR BX,BX
+Get_Preset_Loop:
+	CMP AL,[Preset_Bits+BX]
+	JE Get_Preset_End
+	INC BX
+	CMP BX,PRESET_NB
+	JB Get_Preset_Loop
+Get_Preset_End:
+	RET
 
 Disp_EMSInfos:
 
@@ -1388,15 +1515,78 @@ SEL_OnOff_PSRAM:
 
 SEL_OnOff_Mem:
 	CALL SEL_OnOff 
-    
+
+; Compute the new Memory MAP and update the display of the Memory page
+Refresh_MEM:
     CALL MEM_Init				; Initialize/Configure the memory
     MOV SI,PMCFG_PM_MMAP
  	MOV AX,MEM_DisplayXY	
 	CALL DisplayMEMType
-
-	CALL Disp_RAMOnOff			; Update the display for Memory page
+    CALL Disp_EMSInfos
+	CALL Disp_RAMOnOff
     CALL Display_SubMenuCursor
 	RET ;SEL_OnOff_Mem End
+
+; ** Selection : Quick setup, go to the next one possible with this PC
+SEL_Preset:
+	MOV AH,7					; AH : What can be enabled
+    CMP byte [BV_PSRAMInit],0F0h
+	JB SEL_Preset_PSRAMOk
+	MOV AH,1
+SEL_Preset_PSRAMOk:
+    CMP byte [EMS_Possible],1
+	JE SEL_Preset_EMSOk
+	AND AH,3
+SEL_Preset_EMSOk:
+	CMP byte [BV_TdyRAM],0
+	JE SEL_Preset_RAMOk
+	AND AH,6
+SEL_Preset_RAMOk:
+	NOT AH
+	CALL Get_Preset
+SEL_Preset_Next:
+	INC BX
+	CMP BX,PRESET_NB
+	JB SEL_Preset_Test
+	XOR BX,BX					; Off, always possible
+SEL_Preset_Test:
+	MOV AL,[Preset_Bits+BX]
+	TEST AL,AH
+	JNZ SEL_Preset_Next
+
+	MOV byte [PMCFG_IgnoreAB],1
+	MOV byte [PMCFG_Max_Conv],0
+	MOV AH,AL
+	AND AL,1
+	MOV [PMCFG_PMRAM_Ext],AL
+	MOV AL,AH
+	SHR AL,1
+	AND AL,1
+	MOV [PMCFG_PSRAM_Ext],AL
+	TEST AH,4
+	JNZ SEL_Preset_EMS
+	MOV byte [PMCFG_EMS_Port],0
+	JMP SEL_Preset_End
+SEL_Preset_EMS:
+	CMP byte [PMCFG_EMS_Port],0	; Keep the port if there is already one
+	JNE SEL_Preset_End
+	MOV byte [PMCFG_EMS_Port],1
+	CALL EMS_SetDefaultAddr
+SEL_Preset_End:
+    MOV byte [Conf_Changed],1
+	JMP Refresh_MEM ; SEL_Preset End
+
+; Set the EMS Segment to a not used Segment (D or E)
+EMS_SetDefaultAddr:
+	CMP byte CS:[Seg_D_NotUsed],0
+	JE EMS_DontSetD
+	MOV byte CS:[PMCFG_EMS_Addr],0
+EMS_DontSetD:
+	CMP byte CS:[Seg_E_NotUsed],0
+	JE EMS_DontSetE
+	MOV byte CS:[PMCFG_EMS_Addr],1
+EMS_DontSetE:
+	RET
 	
 SEL_OnOff_Disk:
 	CALL SEL_OnOff 
@@ -1485,31 +1675,12 @@ SEL_EMSPort_PSR_OK:
 	JE SEL_ROMAddr_End	; Pressed Escape in the selection
 
 	MOV byte CS:[PMCFG_EMS_Port],AL	; Saved the selected port number
+    MOV byte CS:[Conf_Changed],1			; Config is changed	
     CMP AL,0
 	JE EMS_Is_Disabled
-
-; Set a default value
-
-; Set the EMS Segment to a not used Segment (D or E)
-	CMP byte CS:[Seg_D_NotUsed],0
-	JE EMS_DontSetD
-	MOV byte CS:[PMCFG_EMS_Addr],0
-    MOV byte CS:[Conf_Changed],1			; Config is changed	
-EMS_DontSetD:
-	CMP byte CS:[Seg_E_NotUsed],0
-	JE EMS_DontSetE
-	MOV byte CS:[PMCFG_EMS_Addr],1
-    MOV byte CS:[Conf_Changed],1			; Config is changed	
-EMS_DontSetE:
-
+	CALL EMS_SetDefaultAddr
 EMS_Is_Disabled:
-
-    CALL MEM_Init	; Initialize/Configure the memory
-    MOV SI,PMCFG_PM_MMAP
-	MOV AX,MEM_DisplayXY	
-	CALL DisplayMEMType
-
-    CALL Disp_EMSInfos
+	JMP Refresh_MEM
 
 SEL_ROMAddr_End:
     CALL Display_SubMenuCursor
@@ -1558,7 +1729,7 @@ Sel_EMS_Addr_Ok:
 ; Clean the selection list		
 	MOV DX,MEMAListRect_XY
     MOV AX,8
-	MOV CX,13
+	MOV CX,4
 	CALL Clean_Rectangle
     POP AX ; Restore the selected item Nb
 
@@ -1568,12 +1739,7 @@ Sel_EMS_Addr_Ok:
 	MOV CS:[PMCFG_EMS_Addr],AL  ; Update the EMS Addr variable
     MOV byte CS:[Conf_Changed],1			; Config is changed	
 
-    CALL MEM_Init	; Initialize/Configure the memory
-    MOV SI,PMCFG_PM_MMAP
-	MOV AX,MEM_DisplayXY	
-	CALL DisplayMEMType
-	
-    CALL Disp_EMSInfos
+	JMP Refresh_MEM
 
 SEL_EMSAddr_Cancel:
 

@@ -1843,10 +1843,10 @@ IRQCMD_IRQ10:
 		RET
 
 ; Include the keyboard interrupt handler for IRQ 9 (hardware IRQ 1)
-#include "int9_kbd.asm"
+%include "int9_kbd.asm"
 
 ; Include the Int13h PicoMEM BIOS Functions (in IRQ 13h)
-#include "int13_pmbios.asm"
+%include "int13_pmbios.asm"
 
 ; Include the Int13h Disk BIOS Emulation (IRQ 13h)
 %include "int13_disk.asm"

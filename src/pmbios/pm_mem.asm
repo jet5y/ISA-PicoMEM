@@ -693,7 +693,10 @@ DM_NoVideo:
 	CMP BL,SMEM_RAM
 	JAE DM_IsPCMEM
 	MOV AL,CS:[MemTypeStr+BX]  ; Load the char assigned to the value
-    MOV BL,BL_G
+    MOV BL,BK_G
+	CMP AL,'-'
+	JE DM_Display
+    MOV BL,W_B					; Highlight what is added by the PicoMEM
 	JMP DM_Display
 DM_IsPCMEM:	
 	SUB BL,SMEM_RAM
