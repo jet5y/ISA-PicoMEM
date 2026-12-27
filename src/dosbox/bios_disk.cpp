@@ -663,6 +663,8 @@ static struct {
     uint32_t total512;       // virtual 512-byte sector count (geometry size)
 } cdfdd;
 
+bool INT13_CDFDD_Active(void) { return cdfdd.active; }   // For the web page
+
 void INT13_CDFDD_Disarm(void) {
     if (!cdfdd.active) return;
     PM_Config->FDD_Attribute[0] = cdfdd.saved_attr;

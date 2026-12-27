@@ -1,4 +1,5 @@
 #include "web_util.h"
+#include "web_guard.h"
 #include <string.h>
 
 void web_out_init(web_out_t *o, char *buf, size_t size)
@@ -122,6 +123,7 @@ bool web_name_hidden(const char *name)
 {
     static const char w[] = "wifi.txt";
     size_t i;
+    if (web_is_tmp(name)) return true;
     for (i = 0; w[i]; i++) {
         char c = name[i];
         if (c >= 'A' && c <= 'Z') c = (char)(c + 32);

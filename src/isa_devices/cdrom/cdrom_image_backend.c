@@ -135,6 +135,30 @@ bin_get_length(void *priv)
     return len;
 }
 
+// Opened image files, to not delete them from the web page
+#include "../../pm_web/web_samefile.h"
+#define CDI_MAX_OPEN 100
+static FIL *cdi_opened[CDI_MAX_OPEN];
+
+static void
+cdi_opened_replace(FIL *from, FIL *to)
+{
+    for (int i = 0; i < CDI_MAX_OPEN; i++)
+        if (cdi_opened[i] == from) {
+            cdi_opened[i] = to;
+            return;
+        }
+}
+
+bool
+cdi_file_opened(const FIL *f)
+{
+    for (int i = 0; i < CDI_MAX_OPEN; i++)
+        if (cdi_opened[i] != NULL && web_same_file(cdi_opened[i], f))
+            return true;
+    return false;
+}
+
 static void
 bin_close(void *priv)
 {
@@ -145,6 +169,7 @@ bin_close(void *priv)
 
     if (tf->fp != NULL) {
         //fclose(tf->fp);
+        cdi_opened_replace(tf->fp, NULL);
         f_close(tf->fp);
         free(tf->fp);
         tf->fp = NULL;
@@ -189,6 +214,7 @@ bin_init(const char *filename, int *error)
             tf->fp->cltbl = NULL;
             cdrom_image_backend_log("File too fragmented for the cluster link map table. Falling back to slow seek\n");
         }
+        cdi_opened_replace(NULL, tf->fp);
         tf->read       = bin_read;
         tf->get_length = bin_get_length;
         tf->close      = bin_close;
