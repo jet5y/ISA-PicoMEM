@@ -8,6 +8,7 @@
 #include "web_util.h"
 #include "web_guard.h"
 #include "web_floppy.h"
+#include "../pm_libs/pm_soundcfg.h"
 #include "web_samefile.h"
 #include <stdio.h>
 #include <string.h>
@@ -87,7 +88,7 @@ static const char page_head[] =
     "td+td,th+th{text-align:right;white-space:nowrap}a{color:#0b5cad}"
     "@media(prefers-color-scheme:dark){body{color:#dde4ec;background:#14181d}table{background:#1c2229}"
     "td,th{border-color:#323b45}a{color:#7db8f5}}"
-    "input,button{font:inherit;margin:.2rem}#m{min-height:1.5rem;position:sticky;top:0;background:inherit}"
+    "input,button,select{font:inherit;margin:.2rem}#m{min-height:1.5rem;position:sticky;top:0;background:inherit}"
     "</style><h1>PicoMEM SD card</h1><nav>";
 
 static const char page_table[] =
@@ -122,6 +123,21 @@ static const char page_tail[] =
     "post('m',d+v,'','',end)};"
     "function act(k,p,v){lock(true);post(k,p,v||'','',end)}"
     "function btn(c,s,f){var b=document.createElement('button');b.textContent=s;b.onclick=f;c.append(' ',b);return b}"
+    "(function(){var s=$('s'),v=s.dataset.v.split('-'),e=[],h=document.createElement('span'),z;"
+    "function sel(t,o,i){var l=document.createElement('label'),x=document.createElement('select');"
+    "o.forEach(function(p){x.add(new Option(p[1],p[0]))});x.value=v[i];x.onchange=show;l.append(t+': ',x);s.append(l,' ');e.push(x)}"
+    "function show(){var c=e[0].value,p=e[1].value,q=e[2].value,d=e[3].value;"
+    "if(this==e[0]&&c!='n')p=e[1].value=c=='g'?240:220;"
+    "e[1].disabled=e[2].disabled=e[3].disabled=c=='n';e[5].disabled=e[4].value=='0';"
+    "h.textContent=c=='s'?'For DOS: SET BLASTER=A'+p+' I'+q+' D'+d+' T3':c=='g'?'For DOS: SET ULTRASND='+[p,d,d,q,q]:''}"
+    "s.append('Sound at each start. ');"
+    "sel('Card',[['n','None'],['s','Sound Blaster'],['g','Ultrasound']],0);sel('Port',[[220,220],[240,240]],1);"
+    "sel('IRQ',[[3,3],[5,5],[7,7]],2);sel('DMA',[[1,1],[3,3]],3);sel('MIDI',[[0,'Off'],[1,'On']],4);"
+    "sel('MIDI instruments',[[0,'General MIDI'],[1,'Roland MT-32']],5);"
+    "z=btn(s,'Save sound',function(){lock(true);post('s','/'+e.map(function(x){return x.value}).join('-'),'','',"
+    "function(m){lock(false);say(m||'Sound saved. It is active now, and at each start.')})});"
+    "if(s.dataset.off)s.append(' Sound is Off in the PicoMEM setup menu: it will not start with the PC.');"
+    "s.append(' ',h);show()})();"
     "[].forEach.call(document.querySelectorAll('.e'),function(b){b.onclick=function(){act(b.value,'/')}});"
     "r.forEach(function(x){if(!x.querySelector('a'))return;var c=x.cells[0],m=x.n.replace('/','');"
     "if(/^\\/floppy\\//i.test(d)&&/\\.img$/i.test(x.n))['a','b'].forEach(function(k){btn(c,'Put in '+k.toUpperCase()+':',function(){act(k,d+m)})});"
@@ -214,6 +230,13 @@ static void build_head(web_conn_t *c)
         web_out_str(&o, i ? " &nbsp; <b>B:</b> " : " <b>A:</b> ");
         web_out_html(&o, disk);
         web_out_str(&o, i ? " <button class=e value=b>Eject B:</button>" : " <button class=e value=a>Eject A:</button>");
+    }
+    {
+        char s[24];
+        pm_soundcfg_text(s, sizeof s);
+        web_out_str(&o, "</p><p id=s data-v=\"");
+        web_out_str(&o, s);
+        web_out_str(&o, pm_soundcfg_enabled() ? "\">" : "\" data-off=1>");
     }
     web_out_str(&o, page_table);
     if (!o.ok) { reply_error(c, "400 Bad Request", "", "Folder name too long"); return; }
@@ -369,6 +392,20 @@ static void change_floppy(web_conn_t *c, uint8_t drive)
     reply_error(c, t[res].status, "", t[res].text);
 }
 
+static void change_sound(web_conn_t *c)
+{
+    static const struct { const char *status, *text; } t[] = {
+        [SC_OK]      = { "200 OK", "Saved" },
+        [SC_BAD]     = { "400 Bad Request", "Not possible" },
+        [SC_IRQ_PM]  = { "409 Conflict", "This IRQ is used by the PicoMEM itself, choose another one" },
+        [SC_IRQ_NET] = { "409 Conflict", "This IRQ is used by the network, choose another one" },
+        [SC_START]   = { "409 Conflict", "The sound card can't start: port already used" },
+        [SC_SD]      = { "503 Service Unavailable", "Started, but not saved: SD card error" },
+    };
+    pm_soundcfg_res_t res = pm_soundcfg_set(c->path + 1);
+    reply_error(c, t[res].status, "", t[res].text);
+}
+
 // Folders and files with a fixed name in the firmware
 static bool needed_by_picomem(const char *path)
 {
@@ -440,7 +477,7 @@ static void start_response(web_conn_t *c)
     if (c->is_post && !c->our_page) { reply_error(c, "403 Forbidden", "", "Use the PicoMEM page"); return; }
     if (strcmp(c->path, "/") != 0) { reply_error(c, "404 Not Found", "", "Not found"); return; }
     char op = q && q[0] && q[1] == '=' ? q[0] : 0;
-    if (c->is_post && op != 'u' && op != 'm' && op != 'a' && op != 'b' && op != 'x' && op != 'r') { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
+    if (c->is_post && op != 'u' && op != 'm' && op != 'a' && op != 'b' && op != 'x' && op != 'r' && op != 's') { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
     if (op == 'f' || op == 'd' || c->is_post) {
         char *amp = strchr(q, '&');
         if (amp) *amp = 0;
@@ -460,6 +497,7 @@ static void start_response(web_conn_t *c)
 
     make_full(c);
     if (c->is_post && (op == 'a' || op == 'b')) { change_floppy(c, op == 'b'); return; }
+    if (c->is_post && op == 's') { change_sound(c); return; }
     if (c->is_post) {
         const char *name = strrchr(c->path, '/') + 1;
         if (!name[0] || web_name_hidden(name) || (op == 'r' && web_name_hidden(new_name + 1))) { reply_error(c, "400 Bad Request", "", "This name can't be used"); return; }

@@ -1,3 +1,4 @@
+#include "pm_soundcfg.h"
 #include <malloc.h>
 #include <stdlib.h>
 /* Copyright (C) 2023 Freddy VETELE
@@ -303,6 +304,7 @@ uint8_t pm_mountfddimage(char *diskfilename, uint8_t fddnumber)
 
  // Open the FDD image file
 	fr = f_open(&FDDfile[fddnumber], diskfilename, FA_OPEN_EXISTING | FA_READ | FA_WRITE); /* ! If the file is already opened, does not work */
+	if (fr == FR_DENIED) fr = f_open(&FDDfile[fddnumber], diskfilename, FA_OPEN_EXISTING | FA_READ); // Read only file : Write protected floppy
   fr = pm_convert_fopen_error((uint8_t) fr); // Convert fr to PicoMEM Error code
   if (fr!=0) return fr;
 
@@ -1598,6 +1600,9 @@ PM_INFO("[DSK][CFG] Open config.txt\n");
      }
 PM_INFO("[DSK][CFG] Load Config End\n");
 
+#if USE_AUDIO
+pm_soundcfg_load();
+#endif
 return cfg_result;     
 }
 

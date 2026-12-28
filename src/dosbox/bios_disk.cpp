@@ -284,6 +284,8 @@ Bit8u imageDisk::Write_AbsoluteSector(Bit32u sectnum, void *data) {
     uint bytewrite=0;
     FRESULT fr;
 
+	if (!(diskimg->flag & FA_WRITE)) return 0x03;  //03h : Write protected (Read only image)
+
 //PM_INFO("fwrite: pos %d - ",bytenum);
 	fr = f_lseek(diskimg,bytenum);
 	if (FR_OK == fr) fr = f_write(diskimg,data,sector_size,&bytewrite);

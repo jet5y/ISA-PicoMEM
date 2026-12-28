@@ -149,6 +149,7 @@ extern volatile uint8_t g_fdd_media_changed[2];  // bios_disk.cpp: INT 13h "disk
 #include "dev_dma.h"
 #include "dev_sbdsp.h"
 #include "dev_mpu.h"
+#include "pm_libs/pm_soundcfg.h"
 #if USE_GUS
 #include "dev_gus.h"
 #include "gus/gus_dma_dbg.h"   // gus_dma_dbg (DMA-chain instrumentation)
@@ -1309,6 +1310,7 @@ void PM_ExecCMD()
 
 #if USE_AUDIO
        PM_Audio_OnOff(PM_Config->AudioOut);
+       pm_soundcfg_boot(true);       // Sound cards of SOUND.CFG
 #endif
 
 #if USE_RTC
@@ -1459,6 +1461,9 @@ void PM_ExecCMD()
          }
      PM_INFO("\n");
      PM_INFO("[SYS][IRQ] PicoMEM IRQ: %d \n",BV_IRQ);
+#if USE_AUDIO
+     pm_soundcfg_boot(false);
+#endif
      PM_Status=STAT_READY;
      break;
 
