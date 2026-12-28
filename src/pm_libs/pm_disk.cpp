@@ -365,13 +365,9 @@ void pm_disk_update_fdd_nb()
 {
  if (PC_FloppyNB<2)   // To not reduce the Nb of floppy if >=2
      {
-       New_FloppyNB=0;
-       for (int i=0;i<2;i++)
-           {
-            if (PM_Config->FDD_Attribute[i]>=0x80) New_FloppyNB++;        // Image Mounted
-            if (PM_Config->FDD_Attribute[i]<PC_FloppyNB) New_FloppyNB++;  // Read existing Floppy
-          // PM_INFO(" - %s Attr:%x\n",PM_Config->FDD[i].name,PM_Config->FDD_Attribute[i]);
-           }
+       // Always A: and B: : DOS only counts the drives when it starts, and an image can be added later.
+       // An empty drive answers "Not ready" (PM_Int13h and INT13_DiskHandler)
+       New_FloppyNB=2;
          } else New_FloppyNB=PC_FloppyNB;
  PM_INFO("Total FDD : %d / %d\n",New_FloppyNB,PC_FloppyNB);  
 }

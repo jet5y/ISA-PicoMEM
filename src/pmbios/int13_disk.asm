@@ -55,7 +55,11 @@ Not_PMBIOS_Call:
 	JAE PM_Int13_MyDisk	                  ; Ok, Floppy found
 
 ; Floppy is not in the PicoMEM
-	MOV DL,byte CS:[FDD0_Attribute+BX]    ; Change DL (New Disk number)
+	MOV BL,byte CS:[FDD0_Attribute+BX]
+	AND BL,3Fh
+	CMP BL,CS:[PC_FloppyNB]               ; The PC does not have it : Empty drive, answered by the PicoMEM
+	JAE PM_Int13_MyDisk
+	MOV DL,BL                             ; Change DL (New Disk number)
 
     JMP Int13_Device_Notenabled			    ; No emulated Floppy, JMP to legacy BIOS
 Int13_CheckHDDNb:     

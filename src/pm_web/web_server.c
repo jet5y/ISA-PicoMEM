@@ -40,6 +40,7 @@ extern bool PM_PICO_EnablePSRAM(void);
 #define UP_BLOCK         4096      // Written to the SD at once
 #define UP_TMP           "0:/" WEB_TMP_NAME
 #define MK_STEP          8192u     // New image : sectors reserved in one poll (4 MB)
+#define BK_AREA          65536u    // Backup : the browser can ask to skip areas of this size (Free space of DOS)
 #define BK_EMPTY_MS      8         // Backup : max time reading empty blocks in one poll
 
 typedef enum { ST_FREE = 0, ST_HEADERS, ST_START, ST_PAGE, ST_HEAD, ST_LIST, ST_TAIL, ST_FILE, ST_BACKUP, ST_UPLOAD, ST_MAKE, ST_CHECK, ST_FLUSH } web_state_t;
@@ -56,9 +57,11 @@ typedef struct {
     char path[WEB_PATH_SIZE];
     union { DIR dir; FIL file; };  // See dir_open and file_open
     uint64_t left;                 // Bytes of the file still to read, or to write (Upload)
+    uint64_t bk_end;               // Backup : end of the part in the file
     uint64_t body_in;              // Bytes of the request body still to receive
     uint16_t out_len, out_pos, tail_pos;
     _Alignas(4) char bk_head[4];   // Backup : before the data in out
+    uint8_t bk_map[WEB_BACKUP_PART / BK_AREA / 8];  // Backup : areas to read, the others are free space
     _Alignas(4) char out[WEB_OUT_SIZE];
 } web_conn_t;
 
@@ -347,6 +350,16 @@ static void start_backup(web_conn_t *c, char op, const char *name, const char *p
         } else {
             char *end;
             unsigned long n = strtoul(part, &end, 10);
+            memset(c->bk_map, 0xFF, sizeof c->bk_map);
+            if (*end == '-' && strlen(end + 1) == 2 * sizeof c->bk_map) {     // Optional : areas to read, in hexadecimal
+                for (end++; *end; end++) {
+                    static const char hex[] = "0123456789abcdef";
+                    const char *h = strchr(hex, *end);
+                    if (!h) break;
+                    unsigned i = 2 * sizeof c->bk_map - (unsigned)strlen(end);
+                    c->bk_map[i / 2] = (uint8_t)(c->bk_map[i / 2] << 4 | (h - hex));
+                }
+            }
             uint64_t pos = (uint64_t)n * WEB_BACKUP_PART, size = f_size(&c->file);
             if (*part < '0' || *part > '9' || *end || n >= WEB_BACKUP_PARTS || pos >= size) { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
             fr = FR_NOT_READY;
@@ -354,6 +367,7 @@ static void start_backup(web_conn_t *c, char op, const char *name, const char *p
             PM_PICO_EnablePSRAM();
             if (fr != FR_OK) { reply_fr(c, fr); return; }
             c->left = size - pos < WEB_BACKUP_PART ? size - pos : WEB_BACKUP_PART;
+            c->bk_end = pos + c->left;
             web_backup_part((unsigned)n);    // Before the first read : a write of the PC from now marks it again
             c->state = ST_BACKUP;
             c->tail_pos = 0;                 // Empty blocks not yet sent
@@ -376,9 +390,21 @@ static bool build_backup(web_conn_t *c)
     if (!web_backup_is(&c->file)) return false;
     c->out_len = c->out_pos = 0;
     while (c->left) {
+        const FSIZE_t at = (FSIZE_t)(c->bk_end - c->left);
+        const uint32_t area = (uint32_t)(at % WEB_BACKUP_PART) / BK_AREA;
+        if (at % BK_AREA == 0 && !(c->bk_map[area / 8] & (1u << (area % 8)))) {
+            uint32_t skip = c->left < BK_AREA ? (uint32_t)c->left : BK_AREA;
+            c->tail_pos += (uint16_t)((skip + WEB_OUT_SIZE - 1) / WEB_OUT_SIZE);
+            c->left -= skip;
+            c->last_ms = sys_now();
+            continue;
+        }
         UINT want = c->left < sizeof c->out ? (UINT)c->left : sizeof c->out, got = 0;
         FRESULT fr = FR_NOT_READY;
-        if (PM_EnableSD()) fr = f_read(&c->file, c->out, want, &got);
+        if (PM_EnableSD()) {
+            fr = f_tell(&c->file) == at ? FR_OK : f_lseek(&c->file, at);
+            if (fr == FR_OK) fr = f_read(&c->file, c->out, want, &got);
+        }
         PM_PICO_EnablePSRAM();
         if (fr != FR_OK || got != want) return false;
         c->left -= got;
@@ -747,7 +773,7 @@ static void start_response(web_conn_t *c)
         if (amp) *amp = 0;
         new_name[0] = 0;
         if ((op == 'i' || op == 'g' || op == 'h') && amp && strncmp(amp + 1, "o=", 2) == 0) {
-            snprintf(new_name, sizeof new_name, "%.40s", amp + 3);
+            snprintf(new_name, sizeof new_name, "%.80s", amp + 3);
             part = new_name;
         }
         if (op == 'r') {                     // "/?r=<path>&n=<new name>"

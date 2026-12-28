@@ -14,7 +14,7 @@ button,input,select{font:inherit;margin:.15rem;padding:.3rem .6rem;max-width:100
 .box{border-radius:6px;padding:.8rem 1rem;margin:0 0 1rem;font-weight:600}.box ul{margin:.3rem 0;padding-left:1.3rem}
 .bad{background:var(--bad);color:#fff}.ok{background:var(--ok);color:#fff}.warn{border:3px solid var(--warn)}
 progress{width:100%;height:1.6rem;display:block;margin:.4rem 0}
-#m{position:sticky;top:0;z-index:1}.t{color:var(--warn)}#drives div{display:grid;grid-template-columns:7.5rem 1fr auto;align-items:center;gap:.6rem;min-height:3rem;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.o{display:grid;grid-template-columns:11rem 1fr;align-items:center;gap:.3rem .8rem;padding:.3rem 0 .6rem}.o button{text-align:left}.o+.o{border-top:1px solid var(--line);padding-top:.6rem}.open td{border-bottom:0;font-weight:600}
+#ms{position:sticky;top:0;z-index:1;background:var(--bg)}#ms .warn{background:var(--card)}#m:has(+#p:not([hidden])){margin-bottom:0}#p{margin:0;padding:.4rem 0 .8rem;height:2.8rem}.t{color:var(--warn)}#drives div{display:grid;grid-template-columns:7.5rem 1fr auto;align-items:center;gap:.6rem;min-height:3rem;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.o{display:grid;grid-template-columns:11rem 1fr;align-items:center;gap:.3rem .8rem;padding:.3rem 0 .6rem}.o button{text-align:left}.o+.o{border-top:1px solid var(--line);padding-top:.6rem}.open td{border-bottom:0;font-weight:600}
 #path{overflow-wrap:anywhere;margin:0 0 .5rem;font-weight:600}#path a{font-weight:400}
 table{width:100%;border-collapse:collapse;margin-top:.8rem}td,th{padding:.45rem .5rem;border-bottom:1px solid var(--line);text-align:left;overflow-wrap:anywhere}
 td+td,th+th{text-align:right;white-space:nowrap}.note{color:var(--soft)}
@@ -25,7 +25,7 @@ li.now{font-weight:700}li.done::after{content:" - done"}code{font-size:1.05em}
 .m0{border:1px dashed var(--soft)!important;color:var(--soft)!important}.m99{border:1px solid var(--soft)!important;color:var(--soft)!important}.m1{background:#1f7a3d}.m8,.m2{background:#8a3b12}.m16{background:#8a6100}.m17{background:#0b5cad}.m32{background:#5a6875}.m33{background:#7a3fa0}.m34{background:#30363d}
 #lt button{text-align:left}
 </style><h1>PicoMEM</h1><nav id=tabs><a href="#tab-files">File Manager</a><a href="#tab-settings">Settings</a><a href="#tab-firmware">Firmware Updater</a></nav>
-<div id=m role=status class=box hidden></div><progress id=p max=100 hidden></progress>
+<div id=ms><div id=m role=status class=box hidden></div><progress id=p max=100 hidden></progress></div>
 <section id=firmware hidden><h2>Firmware Updater</h2><p id=v data-r="{RESULT}">Installed firmware: <span>{NAME}</span></p>
 <div id=f1><div class="box warn">READ THIS BEFORE YOU START<ul><li>EXIT ALL PROGRAMS on the PC and go to the DOS prompt.
 <li>DO NOT TURN OFF OR RESET THE PC during the update.<li>If the power is lost while the firmware is replaced, the card will not start. You would have to open the PC and program the card with the USB cable.</ul></div>
@@ -89,23 +89,35 @@ function decode(b,len){var v=new Uint8Array(b),o=null,i=0,p=0;
 while(p<len){if(i+4>v.length||v[i+3]!=66)return null;p+=(v[i]|v[i+1]<<8)*4096;var f=v[i+2];i+=4;
 if(f){var n=Math.min(4096,len-p);if(n<=0||i+n>v.length)return null;if(!o)o=new Uint8Array(len);o.set(v.subarray(i,i+n),p);i+=n;p+=n}}
 return i==v.length?{d:o}:null}
-function backup(path,name){var size,parts=[],todo=[],total,did=0,round=0,t0=Date.now(),none={};
-function req(m,u,type,ok,bad){var x=new XMLHttpRequest();x.open(m,u);x.responseType=type;x.setRequestHeader('X-PicoMEM','1');var w;function live(){clearTimeout(w);w=setTimeout(function(){x.abort()},90000)}x.onprogress=live;live();
+var AREA=65536,NA=PART/AREA;
+async function areas(I,size){var n=Math.ceil(size/AREA),m=new Uint8Array(n).fill(1),V,l,i;try{V=await I.open();V.sort(function(a,b){return a.base-b.base});
+for(l=0,i=0;i<V.length;i++){var v=V[i];if(v.base<l||v.spf*4096/v.bits<v.n+2||v.data+v.n*v.spc>size/512)return m;l=v.data+v.n*v.spc}
+for(i=0;i<V.length;i++){v=V[i];var cs=v.spc*512,d=v.data*512,a=Math.ceil(d/AREA),e=Math.floor((d+v.n*cs)/AREA);if(e>a)m.fill(0,a,e);
+for(var c=2;c<v.n+2;){var k=Math.min(196608,v.n+2-c),o=Math.floor(c*v.bits/8),b=await I.meta(v.fat*512+o,Math.ceil((c+k)*v.bits/8)-o),w=v.bits/8;
+for(var j=0;j<k;j++,c++){var q=Math.floor(c*w)-o,u=v.bits==12?(c&1?b[q]>>4|b[q+1]:b[q]|b[q+1]&15):b[q]|b[q+1]|(w==4?b[q+2]|b[q+3]:0);if(u){var x=d+(c-2)*cs,y=Math.floor((x+cs-1)/AREA);for(x=Math.floor(x/AREA);x<=y;x++)m[x]=1}}}}}
+catch(e){if(e.message=='connection lost')throw e;return new Uint8Array(n).fill(1)}return m}
+function backup(path,name){var size,parts=[],todo=[],total,did=0,round=0,t0=Date.now(),none={},map,has=[];
+function used(ok){areas(image(rawget(path)),size).then(ok,function(){stop('Connection lost.')})}
+function cost(k){var n=1;for(var i=k*NA;i<(k+1)*NA&&i<map.length;i++)n+=map[i];return n}
+function sum(){return todo.reduce(function(a,k){return a+cost(k)},0)}
+function hex(k){var h='';for(var i=0;i<NA;i+=8){for(var v=0,j=0;j<8;j++)if(map[k*NA+i+j])v|=1<<j;h+=('0'+v.toString(16)).slice(-2)}return h}
+function req(m,u,type,ok,bad,prog){var x=new XMLHttpRequest();x.open(m,u);x.responseType=type;x.setRequestHeader('X-PicoMEM','1');var w;function live(){clearTimeout(w);w=setTimeout(function(){x.abort()},90000)}x.onprogress=function(e){live();if(prog)prog(e.loaded)};live();
 x.onload=function(){clearTimeout(w);if(x.status==200)ok(x.response);else bad(x.status,type=='text'?x.responseText:'')};x.onerror=x.onabort=function(){clearTimeout(w);bad(0,'')};x.send()}
 function stop(w){lock(false);say('THE BACKUP IS NO GOOD, nothing was saved. '+w)}
-function show(){var s=(Date.now()-t0)/1000,l=did?Math.ceil(s/did*(total-did)/60):0;bar(did*100/total);
-say('Backing up '+name+(round?' (reading again what the PC changed)':'')+'. LEAVE THE PC AT THE DOS PROMPT. DO NOT CLOSE THIS PAGE.'+(did&&l?' About '+l+(l>1?' minutes':' minute')+' left.':''),'warn')}
+function show(x){var n=did+(x||0),s=(Date.now()-t0)/1000,l=s>5&&n?Math.ceil(s/n*(total-n)/60):0;bar(n*100/total);
+say('Backing up '+name+(round?' (reading again what the PC changed)':'')+': '+(size?Math.floor(n*100/total)+'%':'starting')+'. LEAVE THE PC AT THE DOS PROMPT. DO NOT CLOSE THIS PAGE.'+(l?' About '+l+(l>1?' minutes':' minute')+' left.':''),'warn')}
 function ask(k,ok,n){req('POST','/?'+k+'='+encodeURIComponent(path),'text',ok,function(s,w){if(!s&&n<5)setTimeout(ask,2000,k,ok,n+1);else stop(w||'Connection lost.')})}
-function one(n){if(!todo.length)return ask('j',changed,0);var k=todo[0],len=Math.min(PART,size-k*PART);
+function one(n){if(!todo.length)return used(function(m){map=m;ask('j',changed,0)});var k=todo[0],len=Math.min(PART,size-k*PART);
 function again(s){if(s==409)return stop('The card has restarted, or the disk image was changed.');if(n<5)setTimeout(one,2000,n+1);else stop('Connection lost, or the SD card can\'t be read.')}
-req('GET','/?i='+encodeURIComponent(path)+'&o='+k,'arraybuffer',function(b){var r=decode(b,len);if(!r)return again(0);
-parts[k]=r.d?new Blob([r.d]):none[len]||(none[len]=new Blob([new Uint8Array(len)]));todo.shift();did++;show();one(0)},again)}
-function changed(s){todo=s.trim()?s.trim().split(' ').map(Number):[];if(!todo.length)return done();
-if(++round>5)return stop('The PC keeps writing to this disk. Exit all programs, go to the DOS prompt and try again.');total=did+todo.length;show();one(0)}
+var M=map,W=cost(k);req('GET','/?i='+encodeURIComponent(path)+'&o='+k+'-'+hex(k),'arraybuffer',function(b){var r=decode(b,len);if(!r)return again(0);
+parts[k]=r.d?new Blob([r.d]):none[len]||(none[len]=new Blob([new Uint8Array(len)]));has[k]=M;todo.shift();did+=W;show();one(0)},again,function(l){show(Math.min(W-1,l/AREA))})}
+function changed(s){todo=s.trim()?s.trim().split(' ').map(Number):[];
+for(var i=0;i<map.length;i++){var k=Math.floor(i/NA);if(map[i]&&!has[k][i]&&todo.indexOf(k)<0)todo.push(k)}if(!todo.length)return done();
+if(++round>5)return stop('The PC keeps writing to this disk. Exit all programs, go to the DOS prompt and try again.');total=did+sum();show();one(0)}
 function done(){var b=new Blob(parts,{type:'application/octet-stream'});if(b.size!=size)return stop('Wrong size.');
 var d=new Date(),z=function(v){return ('0'+v).slice(-2)},i=name.lastIndexOf('.'),f=name.slice(0,i).slice(0,8)+'-'+z(d.getMonth()+1)+z(d.getDate())+name.slice(i);
-lock(false);save(b,f);say('BACKUP FINISHED: '+f+'. Check that your browser has saved it. To restore it, upload it in the HDD folder under a new name, then choose Options, Use as C:.','ok')}
-lock(true);show0();ask('k',function(s){size=+s;total=Math.ceil(size/PART);for(var i=0;i<total;i++)todo.push(i);show();one(0)},0);
+lock(false);save(b,f);say('BACKUP FINISHED: '+f+'. Free space of the disk is saved as empty. Check that your browser has saved it. To restore it, upload it in the HDD folder under a new name, then choose Options, Use as C:.','ok')}
+lock(true);show0();ask('k',function(s){size=+s;used(function(m){map=m;for(var i=0;i<Math.ceil(size/PART);i++)todo.push(i);total=sum();show();one(0)})},0);
 function show0(){total=1;show()}}
 var enc=function(s){return [].map.call(s,function(c){return c.charCodeAt(0)})},CAP=2847;
 function crc(b){var T=crc.t,c=-1,i,k;if(!T){T=crc.t=[];for(i=0;i<256;i++){c=i;for(k=0;k<8;k++)c=c&1?c>>>1^0xEDB88320:c>>>1;T[i]=c}c=-1}for(i=0;i<b.length;i++)c=T[(c^b[i])&255]^c>>>8;return ~c>>>0}
@@ -161,7 +173,7 @@ var name=function(i){return base+(s.length>1?String.fromCharCode(65+i):'')+'.img
 var ren=l.filter(function(f){return f.o.join('/')!=f.p.toUpperCase()}).length;
 post('m','/FLOPPY','','',function(){(function up(i){if(i==s.length)return post(k,'/FLOPPY/'+name(0),'','',function(e){
 if(e)return later('The floppy image '+name(0)+' is made, but it is NOT in drive '+D+' Reason: '+e,'bad');
-later('READY. '+l.length+(l.length>1?' files are in drive ':' file is in drive ')+D+' Type '+D+' on the PC, then DIR.'+(s.length>1?' There are '+s.length+' disks: '+name(0)+' to '+name(s.length-1)+'. Change the disk from the FLOPPY folder here, or with Ctrl+Shift+'+(k=='a'?'F2':'F3')+'.':'')+(ren?' Long names were shortened for DOS.':'')+(k=='b'?' If DOS does not find drive B:, restart the PC.':''),'ok')});
+later('READY. '+l.length+(l.length>1?' files are in drive ':' file is in drive ')+D+' Type '+D+' on the PC, then DIR.'+(s.length>1?' There are '+s.length+' disks: '+name(0)+' to '+name(s.length-1)+'. Change the disk from the FLOPPY folder here, or with Ctrl+Shift+'+(k=='a'?'F2':'F3')+'.':'')+(ren?' Long names were shortened for DOS.':''),'ok')});
 say('Sending disk '+(i+1)+' of '+s.length+'. DO NOT CLOSE THIS PAGE.','warn');bar(0);
 post('u','/FLOPPY/'+name(i),'',new Blob([floppy(s[i],Date.now()%4294967296+i,'PICOMEM'+(s.length>1?' '+(i+1):''))]),function(e){if(e){lock(false);say('NOT SENT: '+e)}else up(i+1)},bar)})(0)})}
 $('sb').onclick=function(){$('sf').value='';$('sf').click()};$('sf').onchange=function(){if($('sf').files.length)send([].slice.call($('sf').files),$('sd').value)};
@@ -172,8 +184,8 @@ async function meta(o,n){var out=new Uint8Array(n),p=0;while(p<n){var k=Math.flo
 var s=o+p-k*PG,c=Math.min(b.length-s,n-p);if(c<=0)throw new Error('the image is not complete');out.set(b.subarray(s,s+c),p);p+=c}return out}
 function vol(b,base){var c=b[13],o={};if(b[0]!=0xEB&&b[0]!=0xE9||u16(b,11)!=512||!c||c&c-1||b[16]<1||b[16]>2||!u16(b,14)||b[21]<0xF0)return null;
 return fill({spc:c,res:u16(b,14),nf:b[16],re:u16(b,17),tot:u16(b,19)||u32(b,32),spf:u16(b,22)||u32(b,36),r32:u16(b,22)?0:u32(b,44)},base)}
-function fill(v,base){v.fat=base+v.res;v.root=v.fat+v.nf*v.spf;v.data=v.root+Math.ceil(v.re/16);v.n=Math.floor((base+v.tot-v.data)/v.spc);if(v.n<1||!v.spf)return null;v.bits=v.r32?32:v.n<4085?12:16;return v}
-I.open=async function(){var b=await get(0,512),v=vol(b,0),o=[],i,k;if(v)return [v];k={163840:[1,64,1],184320:[1,64,2],327680:[2,112,1],368640:[2,112,2]}[I.size];
+function fill(v,base){v.base=base;v.fat=base+v.res;v.root=v.fat+v.nf*v.spf;v.data=v.root+Math.ceil(v.re/16);v.n=Math.floor((base+v.tot-v.data)/v.spc);if(v.n<1||!v.spf)return null;v.bits=v.r32?32:v.n<4085?12:16;return v}
+I.meta=meta;I.open=async function(){var b=await get(0,512),v=vol(b,0),o=[],i,k;if(v)return [v];k={163840:[1,64,1],184320:[1,64,2],327680:[2,112,1],368640:[2,112,2]}[I.size];
 if(k&&(await meta(512,1))[0]>=0xF8){v=fill({spc:k[0],res:1,nf:2,re:k[1],tot:I.size/512,spf:k[2],r32:0},0);return [v]}
 if(u16(b,510)!=0xAA55)throw new Error('this disk is not formatted for DOS');
 async function add(l){if((l+1)*512>I.size)return;var w=vol(await meta(l*512,512),l);if(w)o.push(w)}

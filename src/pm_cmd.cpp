@@ -2208,17 +2208,7 @@ watchdog_disable();
 
      PM_INFO("Floppy Mount End\n");
 
-     if (PC_FloppyNB<2)   // To not reduce the Nb of floppy if >=2
-       {
-        New_FloppyNB=0;
-         for (int i=0;i<2;i++)
-          {
-           if (PM_Config->FDD_Attribute[i]>=0x80) New_FloppyNB++;        // Image Mounted
-           if (PM_Config->FDD_Attribute[i]<PC_FloppyNB) New_FloppyNB++;  // Read existing Floppy
-          // PM_INFO(" - %s Attr:%x\n",PM_Config->FDD[i].name,PM_Config->FDD_Attribute[i]);
-         }
-       } else New_FloppyNB=PC_FloppyNB;
-     PM_INFO("[DSK][FDD] Total FDD:%d/%d\n",New_FloppyNB,PC_FloppyNB);
+     pm_disk_update_fdd_nb();
 
      PM_PICO_EnablePSRAM();  // Re enable the PSRAM for the Memory emulation
      PM_Status=STAT_READY;
