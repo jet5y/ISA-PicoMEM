@@ -49,15 +49,27 @@ static void cyw43be_trim(char *str) {
 
 // Read one line, the end of a too long line is skipped
 static bool cyw43be_line(char *str, int size, FIL *f) {
-    if (!f_gets(str, size, f)) { str[0] = '\0'; return false; }
-    char c[2];
-    if (!strchr(str, '\n'))
-        while (f_gets(c, sizeof c, f) && c[0] != '\n') {}
+    // Not f_gets : it keeps 4 bytes of the buffer for one UTF-8 character
+    int n = 0;
+    UINT rd;
+    char c;
+    bool any = false;
+    while (f_read(f, &c, 1, &rd) == FR_OK && rd == 1) {
+        any = true;
+        if (c == '\n') break;
+        if (n < size - 1) str[n++] = c;
+    }
+    str[n] = '\0';
+    if (!any) return false;
     cyw43be_trim(str);
     return true;
 }
 
 static volatile bool link_up = false;
+
+// Key of wifi.txt : 63 characters or 64 hexadecimal digits. PM_Wifi.WIFI_KEY is too small for it, and its size
+// can't change : the BIOS reads the structure
+static char wifi_key[65] = "";
 
 // ---------------------------------------------------------------------------
 // Public WiFi management API (formerly in ne2000.c)
@@ -99,8 +111,9 @@ void PM_Wifi_GetStatus(void)
 
 void PM_RetryWifi(void)
 {
-    cyw43_arch_wifi_connect_async(PM_Wifi.WIFI_SSID, PM_Wifi.WIFI_KEY,
-                                  PM_Wifi.WIFI_KEY[0] ? CYW43_AUTH_WPA2_MIXED_PSK
+    const char *key = wifi_key[0] ? wifi_key : PM_Wifi.WIFI_KEY;
+    cyw43_arch_wifi_connect_async(PM_Wifi.WIFI_SSID, key,
+                                  key[0] ? CYW43_AUTH_WPA2_MIXED_PSK
                                                       : CYW43_AUTH_OPEN);
 }
 
@@ -163,20 +176,20 @@ uint8_t PM_ConnectWifi(void)
     char time_zone[24] = "";                 // Fourth line, UTC if missing (pm_clock.h)
     bool got_ssid = cyw43be_line(PM_Wifi.WIFI_SSID, sizeof PM_Wifi.WIFI_SSID,
                                  &WifiConfigFile);
-    if (got_ssid && cyw43be_line(PM_Wifi.WIFI_KEY, sizeof PM_Wifi.WIFI_KEY, &WifiConfigFile)) {
+    if (got_ssid && cyw43be_line(wifi_key, sizeof wifi_key, &WifiConfigFile)) {
         if (cyw43be_line(web_password, sizeof web_password, &WifiConfigFile))
             cyw43be_line(time_zone, sizeof time_zone, &WifiConfigFile);
     }
     f_close(&WifiConfigFile);
     if (got_ssid) {
         cyw43be_trim(PM_Wifi.WIFI_SSID);
-        cyw43be_trim(PM_Wifi.WIFI_KEY);
+        snprintf(PM_Wifi.WIFI_KEY, sizeof PM_Wifi.WIFI_KEY, "%s", wifi_key);
         if (strlen(PM_Wifi.WIFI_SSID)) {
             uint32_t auth = PM_Wifi.WIFI_KEY[0] ? CYW43_AUTH_WPA2_MIXED_PSK
                                                 : CYW43_AUTH_OPEN;
             PM_INFO("[WIFI] Joining SSID: %s (%s)\n", PM_Wifi.WIFI_SSID,
                     PM_Wifi.WIFI_KEY[0] ? "secured" : "open");
-            (void)cyw43_arch_wifi_connect_async(PM_Wifi.WIFI_SSID, PM_Wifi.WIFI_KEY,
+            (void)cyw43_arch_wifi_connect_async(PM_Wifi.WIFI_SSID, wifi_key,
                                                 auth);
             sleep_us(1000);  // tiny gap before changing power-save mode
             cyw43_wifi_pm(&cyw43_state, CYW43_NO_POWERSAVE_MODE);

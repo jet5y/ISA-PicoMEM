@@ -37,7 +37,16 @@ bool pm_webnet_rx(const uint8_t *f, size_t len)
     } else if (f[12] == 0x08 && f[13] == 0x00) {
         uint32_t dst;
         memcpy(&dst, f + 30, 4);
-        if (our_ip && dst == our_ip) only_us = true;
+        if (our_ip && dst == our_ip) {
+            // The router can give the same address to DOS (Same MAC address) : Keep only the frames of the web page,
+            // and don't let lwIP refuse the TCP connections of DOS
+            size_t ip = (size_t)(f[14] & 15) * 4, l4 = 14 + ip;
+            bool first = !(f[20] & 0x1F) && !f[21];     // Not the next part of a fragmented packet
+            if (f[23] == 6 && first && l4 + 4 <= len) {
+                if (f[l4 + 2] != 0 || f[l4 + 3] != 80) return false;
+                only_us = true;
+            }
+        }
         else {                                 // DHCP answer : For both, each one checks the request ID
             size_t udp = 14 + (size_t)(f[14] & 15) * 4;
             if (f[23] != 17 || udp + 8 > len || f[udp + 2] != 0 || f[udp + 3] != 68) return false;

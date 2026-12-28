@@ -1391,7 +1391,12 @@ static block_dev_err_t sd_write_blocks(sd_card_t *sd_card_p, uint8_t const buffe
             uint32_t wr_address = data_address;
             uint32_t wr_blks = num_wrt_blks;
             uint32_t start = millis();
+            const bool continued = sd_card_p->spi_if_p->state.ongoing_mlt_blk_wrt;
             status = in_sd_write_blocks(sd_card_p, &wr_buffer, &wr_address, &wr_blks);
+            // The blocks of the previous requests are maybe lost too, and their data is gone :
+            // Report the error, for the caller to write everything again
+            const block_dev_err_t lost = continued ? status : SD_BLOCK_DEVICE_ERROR_NONE;
+            if (SD_BLOCK_DEVICE_ERROR_NONE != lost && sd_stream_on && !sd_stream_err) sd_stream_err = lost;
             // (If the card does not answer, don't wait more : Watchdog)
             if (SD_BLOCK_DEVICE_ERROR_NONE != status && millis() - start < SD_RW_RETRY_MS) {
                 // Write all the blocks of this request again, one by one
@@ -1401,6 +1406,7 @@ static block_dev_err_t sd_write_blocks(sd_card_t *sd_card_p, uint8_t const buffe
                     if (SD_BLOCK_DEVICE_ERROR_NONE != status) break;
                 }
             }
+            if (SD_BLOCK_DEVICE_ERROR_NONE == status && !sd_stream_on) status = lost;   // In a stream : sd_stream_end
         }
     }
 

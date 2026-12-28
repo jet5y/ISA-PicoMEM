@@ -38,6 +38,10 @@ extern "C" char __HeapLimit;
 static sb_test_t sbt;
 sb_rec_t sbr;
 static volatile uint32_t dma_extra=0;      // Bytes received without a request (Demand mode DMA)
+static volatile uint32_t dma_request_us=0; // Time of the request in progress
+static volatile bool dma_paused=false;     // Paused by the DSP command, and not resumed
+static critical_section_t dma_lock;        // For the variables above : DMA interrupt and timer on Core 0, commands on Core 1
+#define SB_DMA_STALL_US 20000              // The PC does not send the byte : don't wait more than this
 volatile bool sb_old_playback=false;
 #define SBT_ADD(x) do { if (sbt.active) sbt.v[x]=sbt.v[x]+1; } while (0)
 
@@ -230,8 +234,6 @@ static uint32_t __not_in_flash_func(DSP_DMA_EventHandler)(Bitu val) {
     uint32_t current_interval;
     uint32_t total_ticks;
     DBG_ON_1();
-    sbdsp.dma_sample_count_rx++;
-    PM_DMA_SendTime=time_us_64();
 
     // For ADPCM, a single raw DMA byte decodes into adpcm_codes_per_byte output
     // samples: only fetch a fresh byte once every adpcm_codes_per_byte ticks,
@@ -240,17 +242,31 @@ static uint32_t __not_in_flash_func(DSP_DMA_EventHandler)(Bitu val) {
     if(sbdsp.adpcm_code_index==0) {
 #if USE_HWDMA
         sbdsp.dma_rx_index=0;
+        bool wait=false;
+        critical_section_enter_blocking(&dma_lock);
         if (dma_extra) dma_extra=dma_extra-1;       // The PC already sent this byte, with the previous one
-        else {
-            if (dma_inprogress) { SBT_ADD(SBT_LATE); if (sbr.on) sbr.late=sbr.late+1; }   // The previous byte is not received yet
+        else if (dma_inprogress) {                  // The previous byte is not received yet : A second request would be lost
+            const uint32_t t=time_us_32()-dma_request_us;
+            wait=(t<SB_DMA_STALL_US);               // As a real DSP, don't count this one
+            if (t>1000) isa_dma_start_write();      // No effect if the request is still up
+        } else {
             dma_inprogress=true;
+            dma_request_us=time_us_32();
+            PM_DMA_SendTime=time_us_64();
             isa_dma_start_write();
+        }
+        critical_section_exit(&dma_lock);
+        if (wait) {
+            SBT_ADD(SBT_LATE); if (sbr.on) sbr.late=sbr.late+1;
+            DBG_OFF_1();
+            return sbdsp.dma_interval+sbdsp.timer_delta;
         }
 #else
         dma_inprogress=true;
         sbdsp.vdma_to_send++;      // Ask one more byte to transfer
 #endif
     }
+    sbdsp.dma_sample_count_rx++;
  //    PM_INFO("X");
 
     if(sbdsp.adpcm_codes_per_byte>1) {
@@ -307,10 +323,12 @@ static void __not_in_flash_func(sbdsp_dma_isr)(void) {
 //    sbdsp.dma_rx_index++;
 //    if (sbdsp.dma_rx_index++!=sbdsp.dma_rx_width) isa_dma_start_write();
       sbdsp.dma_rx_index=0;
-      if (++sbdsp.dma_rx_index!=1) isa_dma_start_write();
-      else if (dma_inprogress) dma_inprogress=false;
-      else {                               // Not requested : Don't ask for the next one
-        dma_extra=dma_extra+1;
+      critical_section_enter_blocking(&dma_lock);
+      const bool requested=dma_inprogress;
+      if (requested) dma_inprogress=false;
+        else dma_extra=dma_extra+1;        // Not requested : Don't ask for the next one
+      critical_section_exit(&dma_lock);
+      if (!requested) {
         if (sbr.on) sbr.extra=sbr.extra+1;
         SBT_ADD(SBT_EXTRA);
       }
@@ -364,6 +382,8 @@ static void sbdsp_default_rate(void) {
 
 void sbdsp_init() 
 {
+    static bool lock_ok=false;
+    if (!lock_ok) { critical_section_init(&dma_lock); lock_ok=true; }
 
 // Need to be reinitialized when the SB emulation is restarted
     sbdsp.dav_dsp=0;        // No DSP Data available
@@ -423,6 +443,12 @@ void sbdsp_start_pcm_dma(bool autoinit, uint16_t xfer_size, uint8_t out_mode) {
      sbdsp.dma_rx_width=sbdsp.dma_stereo ? 2 : 1;
      sbdsp.dma_xfer_count = (xfer_size + 1) / sbdsp.dma_rx_width;
      sbdsp.dma_xfer_count_left = sbdsp.dma_xfer_count;
+     if (dma_paused) {                     // Not a resume : the DMA controller has a new block, forget the bytes of the old one
+        critical_section_enter_blocking(&dma_lock);
+        dma_extra=0;
+        dma_paused=false;
+        critical_section_exit(&dma_lock);
+     }
      sbdsp_dma_enable();
     }
 
@@ -449,7 +475,14 @@ void sbdsp_process(void) {
             sbdsp.current_command=0;
             sbdsp_dma_disable();
 #if USE_HWDMA
+            critical_section_enter_blocking(&dma_lock);
             isa_dma_stop_write();
+            if (dma_inprogress) {          // Request cancelled : will be done again (If the byte still comes, it is an extra one)
+                dma_inprogress=false;
+                if (sbdsp.adpcm_codes_per_byte<=1 && sbdsp.dma_sample_count_rx) sbdsp.dma_sample_count_rx--;
+            }
+            dma_paused=true;
+            critical_section_exit(&dma_lock);
 #endif
             sbdsp.mode= MODE_DMA_PAUSE; // Set the mode to DMA_PAUSE
             //PM_INFO("DMA PAUSE\n");
@@ -457,6 +490,7 @@ void sbdsp_process(void) {
 
         case DSP_DMA_RESUME:              // 1.xx+ : DMA Resume
             if (sbdsp.mode==MODE_DMA_PAUSE) {
+              dma_paused=false;
               sbdsp_dma_enable();
              } //else PM_INFO("!R");
             sbdsp.current_command=0;
@@ -823,9 +857,12 @@ static __force_inline void sbdsp_reset(uint8_t value) {
             sbdsp.autoinit=false;
             sbdsp_dma_disable();
 #if USE_HWDMA
+            critical_section_enter_blocking(&dma_lock);
             isa_dma_stop_write();      // drop PIN_R_DMA_REQ + clear req_pending
             dma_extra=0;
             dma_inprogress=false;
+            dma_paused=false;
+            critical_section_exit(&dma_lock);
             afifo_reset8(&sbdsp_fifo); // Reset the Audio FIFO
 #else
             sbdsp.mainloop_action=DSP_MLC_DMA_RESET;

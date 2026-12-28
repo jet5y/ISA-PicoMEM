@@ -109,6 +109,7 @@ bool PC_Wait_CMD_End_Timeout(uint32_t delay)
   PCC_API_STATUS=PCC_API_WAITCMDEND;
   initial_time=time_us_64();
   do { pcc_idle();
+      if ((PCCR_PCSTATE==PCC_PCS_WAITCMD)||(PCCR_PCSTATE==PCC_PCS_CMDEND)) return true;  // The sound can take more time than the delay
       if ((time_us_64()-initial_time)>delay) {
           PM_ERROR("PC_Wait_CMD_End_Timeout: timed out after %u us pcs=%02X pms=%02X cmd=%02X src=%d\n",
                    (unsigned)delay, PCCR_PCSTATE, PCCR_PMSTATE, PCCR_CMD, BV_PCCMD_SOURCE);
@@ -137,7 +138,7 @@ bool PC_Wait_End_Timeout(uint32_t delay)
          PCC_API_STATUS=PCC_API_WAITCMDEND;
          initial_time=time_us_64();
          do { pcc_idle();
-             if ((time_us_64()-initial_time)>delay) return false;
+             if ((PCCR_PCSTATE==PCC_PCS_INPROGRESS)&&(time_us_64()-initial_time)>delay) return false;
             } while (PCCR_PCSTATE==PCC_PCS_INPROGRESS); // Wait for the end of the "End" Command
          if (PCCR_PCSTATE==PCC_PCS_NOTREADY) return true;
              else if (PCCR_PCSTATE==PCC_RES_COMPLETED) {
@@ -164,10 +165,11 @@ bool PC_End()
       uint64_t initial_time;
       initial_time=time_us_64();
       do { pcc_idle(); // Wait for the PC Commands to start with Timeout (Otherwise, can't send the End command)
-           if ((time_us_64()-initial_time)>2000) 
+           if (PCCR_PCSTATE!=PCC_PCS_NOTREADY) break;           // The sound can take more time than the timeout
+           if ((time_us_64()-initial_time)>100000)              // The PC can be in an interrupt : if we give up, it waits for ever 
              {
               PM_ERROR("PC_End: Timeout waiting for the PC to start a command");
-              return false; // Timeout after 2ms
+              return false; // Timeout after 100ms
              }
         } while (PCCR_PCSTATE==PCC_PCS_NOTREADY&&(PCCR_PCSTATE!=PCC_PCS_RESET));
      }

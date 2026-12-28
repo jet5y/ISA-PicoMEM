@@ -50,7 +50,7 @@ web_floppy_res_t web_floppy_set(uint8_t d, const char *path)
     static char full[96];
     if (d > 1) return WF_NAME;
     if (d == 0 && INT13_CDFDD_Active()) return WF_BUSY;    // Drive A: is the CD-ROM boot image
-    if (!strcmp(path, "/")) { eject(d); return WF_OK; }
+    if (!strcmp(path, "/")) { eject(d); pm_disk_update_fdd_nb(); return WF_OK; }
 
     // "/FLOPPY/" + folder with its last '/' (FDDPath) + name without extension (FDD.name)
     if (strncasecmp(path, "/FLOPPY/", 8) != 0) return WF_NAME;
@@ -76,14 +76,18 @@ web_floppy_res_t web_floppy_set(uint8_t d, const char *path)
         if (imageDiskList[i] != NULL && FDDfile[i].obj.fs == vol && FDDfile[i].obj.sclust == start)
             return i == d ? WF_OK : WF_OTHER_DRIVE;        // Two drives writing to one file would damage it
 
+    // Swap : DOS must see the drive "not ready" once, or it can keep the old directory (See bios_disk.cpp).
+    // Also if the drive was emptied and DOS did not read it since.
+    const bool swap = imageDiskList[d] != NULL || g_fdd_media_changed[d];
     eject(d);
-    if (pm_mountfddimage(full, d) != 0 || imageDiskList[d] == NULL) { eject(d); return WF_SD; }
+    if (pm_mountfddimage(full, d) != 0 || imageDiskList[d] == NULL) { eject(d); pm_disk_update_fdd_nb(); return WF_SD; }
     memcpy(PM_Config->FDDPath[d], path, dir);
     PM_Config->FDDPath[d][dir] = 0;
     memcpy(PM_Config->FDD[d].name, name, n);
     PM_Config->FDD[d].name[n] = 0;
     PM_Config->FDD_Attribute[d] = 0x80;           // PicoMEM image, on the SD
-    g_fdd_media_changed[d] = 1;
+    pm_disk_update_fdd_nb();                      // Number of drives given by Int 13h, function 8
+    g_fdd_media_changed[d] = swap ? 2 : 1;
     return WF_OK;
 }
 
