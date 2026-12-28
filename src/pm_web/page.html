@@ -1,0 +1,115 @@
+<!DOCTYPE html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width">
+<title>PicoMEM</title><style>
+:root{--bg:#f4f6f8;--fg:#1a2530;--card:#fff;--line:#d5dce3;--link:#0b5cad;--soft:#5a6875;--bad:#b3140f;--ok:#17703a;--warn:#8a5300}
+@media(prefers-color-scheme:dark){:root{--bg:#12171c;--fg:#dde4ec;--card:#1b2229;--line:#333e49;--link:#7db8f5;--soft:#9aa8b5;--warn:#e0a040}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{font:16px/1.45 system-ui,sans-serif;max-width:56rem;margin:0 auto;padding:1rem;color:var(--fg);background:var(--bg)}
+h1{font-size:1.35rem;margin:.4rem 0 .8rem}h2{font-size:1.1rem;margin:0 0 .8rem}a{color:var(--link)}
+#tabs{display:flex;flex-wrap:wrap;gap:.2rem;border-bottom:2px solid var(--line);margin-bottom:1rem}
+#tabs a{padding:.6rem 1rem;text-decoration:none;color:var(--fg);border-bottom:4px solid transparent;margin-bottom:-2px}
+#tabs a[aria-current]{border-color:var(--link);font-weight:600}.busy #tabs a{opacity:.4;pointer-events:none}
+section{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1rem}
+button,input,select{font:inherit;margin:.15rem;padding:.3rem .6rem;max-width:100%}input[type=checkbox]{width:1.2rem;height:1.2rem;vertical-align:middle}
+.go{background:var(--link);color:var(--bg);border:0;border-radius:4px;padding:.6rem 1.1rem;font-weight:600}.go:disabled{opacity:.4}
+.box{border-radius:6px;padding:.8rem 1rem;margin:0 0 1rem;font-weight:600}.box ul{margin:.3rem 0;padding-left:1.3rem}
+.bad{background:var(--bad);color:#fff}.ok{background:var(--ok);color:#fff}.warn{border:3px solid var(--warn)}
+progress{width:100%;height:1.6rem;display:block;margin:.4rem 0}
+#m{position:sticky;top:0;z-index:1}#drives{display:flex;flex-wrap:wrap;gap:.4rem 1.5rem;margin:0 0 .8rem}
+#path{overflow-wrap:anywhere;margin:0 0 .5rem;font-weight:600}#path a{font-weight:400}
+table{width:100%;border-collapse:collapse;margin-top:.8rem}td,th{padding:.45rem .5rem;border-bottom:1px solid var(--line);text-align:left;overflow-wrap:anywhere}
+td+td,th+th{text-align:right;white-space:nowrap}.note{color:var(--soft)}
+#s label{display:grid;grid-template-columns:10rem 1fr;align-items:center;max-width:26rem;margin:.2rem 0}
+li.now{font-weight:700}li.done::after{content:" - done"}code{font-size:1.05em}
+@media(max-width:36rem){td:nth-child(3),th:nth-child(3){display:none}#s label{grid-template-columns:1fr}}
+</style><h1>PicoMEM</h1><nav id=tabs><a href="#tab-files">File Manager</a><a href="#tab-settings">Settings</a><a href="#tab-firmware">Firmware Updater</a></nav>
+<div id=m role=status class=box hidden></div><progress id=p max=100 hidden></progress>
+<section id=firmware hidden><h2>Firmware Updater</h2><p id=v data-r="{RESULT}">Installed firmware: <span>{NAME}</span></p>
+<div id=f1><div class="box warn">READ THIS BEFORE YOU START<ul><li>EXIT ALL PROGRAMS on the PC and go to the DOS prompt.
+<li>DO NOT TURN OFF OR RESET THE PC during the update.<li>If the power is lost while the firmware is replaced, the card will not start. You would have to open the PC and program the card with the USB cable.</ul></div>
+<p><button id=fc>Choose the firmware file (.uf2)</button> <span id=fn>No file chosen</span><input type=file id=ff accept=.uf2 hidden>
+<p><label><input type=checkbox id=fk> The PC is at the DOS prompt and no program is running</label>
+<p><button id=fi class=go disabled>Install the firmware</button></div>
+<div id=f2 hidden><div id=fw class="box bad" role=alert></div><progress id=fp max=100></progress><p id=ft></p>
+<ol id=fl><li>Send the file to the card<li>Check the file<li>Install it<li>Turn the PC off and on</ol></div></section>
+<section id=settings hidden><h2>Sound</h2><p>Used now, and each time the PC starts.</p>
+<div id=s data-v="{SOUND}"></div></section>
+<section id=files hidden><div id=path>{PATH}</div><div id=drives>{DRIVES}</div>
+<input type=file id=f multiple hidden><button id=u>Upload here</button> <button id=w>New folder</button>
+<form id=g hidden><label>Folder name: <input id=n size=20></label><button id=k>Create</button></form>
+<table><thead><tr><th>Name<th>Size<th>Modified</thead><tbody id=t>{ROWS}</table>
+<p class=note>Click a file to download it. A disk image in use by the PC can't be downloaded, eject the floppy first. Image names: 13 characters maximum before .IMG.
+<p><b>DO NOT change a floppy while the PC is reading or writing it.</b></section><script>
+var $=function(i){return document.getElementById(i)},t=$('t'),r=[].slice.call(t.rows),q=[],bad=[],n=0,busy=false,tab='';
+r.forEach(function(x){x.n=x.cells[0].firstChild.textContent});
+r.sort(function(a,b){return b.dataset.d-a.dataset.d||a.n.localeCompare(b.n,undefined,{numeric:true})});
+r.forEach(function(x){t.appendChild(x)});
+var d=new URLSearchParams(location.search).get('d')||'/';if(d!='/')d+='/';
+function show(){var h=location.hash.slice(5);if(busy)h=tab;if(h!='settings'&&h!='firmware')h='files';if(h!=tab)say('');tab=h;
+['files','settings','firmware'].forEach(function(i,k){$(i).hidden=i!=h;var a=$('tabs').children[k];if(i==h)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')})}
+function say(s,c){$('m').textContent=s;$('m').className='box '+(c||'bad');$('m').hidden=!s}
+function bar(v){$('p').hidden=v==null;if(v!=null)$('p').value=v}
+function lock(b){busy=b;document.body.className=b?'busy':'';$('u').disabled=$('w').disabled=$('k').disabled=b;onbeforeunload=b?function(){return 'x'}:null;if(!b)bar(null)}
+function post(k,p,name,body,done,prog){var x=new XMLHttpRequest();x.open('POST','/?'+k+'='+encodeURIComponent(p)+(k=='r'?'&n='+encodeURIComponent(name):''));
+x.setRequestHeader('X-PicoMEM','1');
+x.upload.onprogress=function(e){if(prog&&e.total)prog(e.loaded*100/e.total)};
+x.onload=function(){done(x.status<300?'':x.responseText)};x.onerror=function(){done('Connection lost')};x.send(body)}
+function end(e){lock(false);if(e)say(e);else location.reload()}
+function act(k,p,v){lock(true);post(k,p,v||'','',end)}
+function btn(c,s,f){var b=document.createElement('button');b.textContent=s;b.onclick=f;c.append(' ',b);return b}
+function next(){var f=q.shift();if(!f){lock(false);if(bad.length)say(n+' added. NOT ADDED: '+bad.join('; '));else location.reload();return}
+if(r.some(function(x){return x.n.replace('/','').toLowerCase()==f.name.toLowerCase()}))
+{bad.push(f.name+' (already exists)');return next()}
+say('Uploading '+f.name+'. DO NOT CLOSE THIS PAGE.','warn');bar(0);post('u',d+f.name,'',f,function(e){if(e)bad.push(f.name+' ('+e.trim()+')');else n++;next()},bar)}
+$('u').onclick=function(){$('f').value='';$('f').click()};
+$('f').onchange=function(){q=[].slice.call($('f').files);if(!q.length)return;bad=[];n=0;lock(true);next()};
+$('w').onclick=function(){$('g').hidden=!$('g').hidden;if(!$('g').hidden)$('n').focus()};
+$('g').onsubmit=function(e){e.preventDefault();var v=$('n').value.trim();if(!v)return say('Type a folder name');lock(true);post('m',d+v,'','',end)};
+[].forEach.call(document.querySelectorAll('.e'),function(b){b.onclick=function(){act(b.value,'/')}});
+function get(a,name){var x=new XMLHttpRequest();lock(true);say('Downloading '+name+'. DO NOT CLOSE THIS PAGE.','warn');bar(0);x.open('GET',a.href);x.responseType='blob';
+x.onprogress=function(e){if(e.total)bar(e.loaded*100/e.total)};x.onerror=function(){lock(false);say('Download failed: connection lost')};
+x.onload=function(){lock(false);if(x.status!=200){say('Download failed: the file is in use or the SD card can\'t be read');return}
+var l=document.createElement('a');l.href=URL.createObjectURL(x.response);l.download=name;document.body.append(l);l.click();l.remove();setTimeout(function(){URL.revokeObjectURL(l.href)},60000);say(name+' downloaded.','ok')};x.send()}
+r.forEach(function(x){var a=x.querySelector('a');if(!a)return;var c=x.cells[0],m=x.n.replace('/',''),z=x.cells[1].textContent;
+if(x.dataset.d=='0'&&!(/ MB$/.test(z)&&parseFloat(z)>64))a.onclick=function(e){e.preventDefault();if(!busy)get(a,m)};
+if(/^\/floppy\//i.test(d)&&/\.img$/i.test(x.n))['a','b'].forEach(function(k){btn(c,'Put in '+k.toUpperCase()+':',function(){act(k,d+m)})});
+var o=btn(c,'More',function(){o.remove();
+var a=btn(c,'Rename',function(){a.remove();var i=document.createElement('input');i.value=m;c.append(' ',i);
+btn(c,'Save name',function(){var v=i.value.trim();if(v&&v!=m)act('r',d+m,v)});i.focus()});
+var z=btn(c,'Delete',function(){if(z.ok)act('x',d+m);else{z.ok=1;z.className='bad';z.textContent='DELETE FOREVER? Click again'}})})});
+(function(){var s=$('s'),v=s.dataset.v.split('-'),e=[],h=document.createElement('p');
+function sel(t,o,i){var l=document.createElement('label'),x=document.createElement('select');
+o.forEach(function(p){x.add(new Option(p[1],p[0]))});x.value=v[i];x.onchange=upd;l.append(t,x);s.append(l);e.push(x)}
+function upd(){var c=e[0].value,p=e[1].value,q=e[2].value,d=e[3].value;
+if(this==e[0]&&c!='n')p=e[1].value=c=='g'?240:220;
+e[1].disabled=e[2].disabled=e[3].disabled=c=='n';e[5].disabled=e[4].value=='0';
+var k=document.createElement('code');k.textContent=c=='s'?'SET BLASTER=A'+p+' I'+q+' D'+d+' T3':c=='g'?'SET ULTRASND='+[p,d,d,q,q]:'';
+h.textContent=k.textContent?'Line needed in AUTOEXEC.BAT: ':'';h.append(k)}
+sel('Sound card',[['n','None'],['s','Sound Blaster'],['g','Ultrasound']],0);sel('Port',[[220,220],[240,240]],1);
+sel('IRQ',[[3,3],[5,5],[7,7]],2);sel('DMA',[[1,1],[3,3]],3);sel('MIDI',[[0,'Off'],[1,'On']],4);
+sel('MIDI instruments',[[0,'General MIDI'],[1,'Roland MT-32']],5);s.append(h);
+if(v[6]){var o=document.createElement('p');o.className='box warn';o.textContent='Sound is OFF in the PicoMEM setup menu: it will not start with the PC.';s.append(o)}
+var b=document.createElement('p');b.textContent='DO NOT change the sound while a game is running.';b.className='box warn';s.append(b);
+btn(s,'Save sound',function(){lock(true);post('s','/'+e.map(function(x){return x.value}).join('-'),'','',
+function(m){lock(false);say(m||'Sound saved.',m?'bad':'ok')})}).className='go';upd()})();
+(function(){var U='/PMUPDATE.UF2',f,L=$('fl').children;
+function ready(){$('fi').disabled=!(f&&$('fk').checked)}
+function step(k,w,c){$('fw').textContent=w;$('fw').className='box '+(c||'bad');[].forEach.call(L,function(x,i){x.className=i<k?'done':i==k?'now':''})}
+function fail(w){lock(false);$('f2').hidden=true;$('f1').hidden=false;$('fk').checked=false;ready();say('NOT INSTALLED: '+w)}
+function over(w,c){lock(false);$('u').disabled=$('w').disabled=true;$('fp').hidden=true;$('ft').textContent='';step(3,w,c)}
+$('fc').onclick=function(){$('ff').value='';$('ff').click()};
+$('ff').onchange=function(){f=$('ff').files[0];if(f&&!/\.uf2$/i.test(f.name)){f=null;say('This is not a .uf2 file')}else say('');$('fn').textContent=f?f.name:'No file chosen';ready()};
+$('fk').onchange=ready;
+$('fi').onclick=function(){say('');lock(true);$('f1').hidden=true;$('f2').hidden=false;$('fp').hidden=false;$('fp').value=0;
+step(0,'DO NOT TURN OFF THE PC. DO NOT CLOSE THIS PAGE.');$('ft').textContent='Sending '+f.name;
+post('x',U,'','',function(){post('u',U,'',f,function(e){if(e)return fail(e);
+step(1,'DO NOT TURN OFF THE PC. DO NOT CLOSE THIS PAGE.');$('fp').removeAttribute('value');$('ft').textContent='Checking every part of the file';
+post('w',U,'','',function(e){if(e)return fail(e);step(2,'DO NOT TURN OFF OR RESET THE PC! The firmware is being replaced. The PC may freeze, this is normal: LEAVE IT ON.');wait(Date.now())})},
+function(v){$('fp').value=v;$('ft').textContent='Sending '+f.name+': '+Math.floor(v)+'%'})})};
+function wait(t){var s=(Date.now()-t)/1000;$('fp').value=96*(1-Math.exp(-s/50));$('ft').textContent='Installing, '+Math.floor(s)+' seconds. About 2 minutes, the bar is an estimate.';
+if(s>300)return over('THE CARD DOES NOT ANSWER. Turn the PC off and on, then reload this page. If the card does not start, it must be programmed with the USB cable.');
+if(s<20)return void setTimeout(wait,1000,t);
+var x=new XMLHttpRequest();x.open('GET','/');x.timeout=4000;x.onloadend=function(){var p=x.status==200&&new DOMParser().parseFromString(x.responseText,'text/html').getElementById('v');
+if(!p)return void setTimeout(wait,2000,t);
+if(p.dataset.r=='ok'){var o=p.querySelector('span');$('v').querySelector('span').textContent=o?o.textContent:'?';post('x',U,'','',function(){over('UPDATE FINISHED. TURN THE PC OFF AND ON NOW.','ok')})}
+else over('NOT INSTALLED: '+(p.dataset.r||'the card has restarted')+'. The old firmware is still there. TURN THE PC OFF AND ON NOW.')};x.send()}})();
+onhashchange=show;show();</script>

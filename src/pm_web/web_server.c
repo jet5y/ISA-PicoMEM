@@ -37,7 +37,7 @@ extern bool PM_PICO_EnablePSRAM(void);
 #define UP_BLOCK         4096      // Written to the SD at once
 #define UP_TMP           "0:/" WEB_TMP_NAME
 
-typedef enum { ST_FREE = 0, ST_HEADERS, ST_START, ST_LIST, ST_TAIL, ST_FILE, ST_UPLOAD, ST_CHECK, ST_FLUSH } web_state_t;
+typedef enum { ST_FREE = 0, ST_HEADERS, ST_START, ST_PAGE, ST_HEAD, ST_LIST, ST_TAIL, ST_FILE, ST_UPLOAD, ST_CHECK, ST_FLUSH } web_state_t;
 
 typedef struct {
     struct tcp_pcb *pcb;
@@ -84,89 +84,9 @@ static bool locked;
     "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'\r\n" \
     "Connection: close\r\n"
 
-static const char page_head[] =
-    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" SEC_HEADERS "\r\n"
-    "<!DOCTYPE html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-    "<title>PicoMEM SD card</title><style>"
-    "body{font:16px system-ui,sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem;color:#1c2733;background:#f6f7f9}"
-    "h1{font-size:1.3rem}nav{overflow-wrap:anywhere;margin-bottom:1rem}table{width:100%;border-collapse:collapse;background:#fff}"
-    "td,th{padding:.5rem .7rem;border-bottom:1px solid #dde2e8;text-align:left;overflow-wrap:anywhere}"
-    "td+td,th+th{text-align:right;white-space:nowrap}a{color:#0b5cad}"
-    "@media(prefers-color-scheme:dark){body{color:#dde4ec;background:#14181d}table{background:#1c2229}"
-    "td,th{border-color:#323b45}a{color:#7db8f5}}"
-    "input,button,select{font:inherit;margin:.2rem}#m{min-height:1.5rem;position:sticky;top:0;background:inherit}"
-    "</style><h1>PicoMEM SD card</h1><nav>";
+#define HTTP_PAGE "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" SEC_HEADERS "\r\n"
+#include "web_page.h"                        // page_head ... page_tail, from page.html
 
-static const char page_table[] =
-    "</p><p><input type=file id=f multiple hidden><button id=u>Upload here</button> "
-    "<button id=w>New folder</button><form id=g hidden><label>Folder name: <input id=n size=20></label>"
-    "<button id=k>Create</button></form><div id=m role=status></div>"
-    "<table><thead><tr><th>Name<th>Size<th>Modified</thead><tbody id=t>";
-
-static const char page_tail[] =
-    "</table><p>Click a file to download it. Disk images in use by the PC can't be downloaded, eject a floppy first. "
-    "Image names: 13 characters maximum before .IMG. Don't change a floppy while the PC uses it.</p><script>"
-    "var $=function(i){return document.getElementById(i)},t=$('t'),r=[].slice.call(t.rows),q=[],bad=[],n=0;"
-    "r.forEach(function(x){x.n=x.cells[0].firstChild.textContent});"
-    "r.sort(function(a,b){return b.dataset.d-a.dataset.d||a.n.localeCompare(b.n,undefined,{numeric:true})});"
-    "r.forEach(function(x){t.appendChild(x)});"
-    "var d=new URLSearchParams(location.search).get('d')||'/';if(d!='/')d+='/';"
-    "function say(s){$('m').textContent=s}"
-    "function lock(b){$('u').disabled=$('w').disabled=$('k').disabled=b;onbeforeunload=b?function(){return 'x'}:null}"
-    "function post(k,p,name,body,done){var x=new XMLHttpRequest();x.open('POST','/?'+k+'='+encodeURIComponent(p)+(k=='r'?'&n='+encodeURIComponent(name):''));"
-    "x.setRequestHeader('X-PicoMEM','1');"
-    "x.upload.onprogress=function(e){if(k=='u'&&e.total)say(name+': '+Math.floor(e.loaded*100/e.total)+'%')};"
-    "x.onload=function(){done(x.status<300?'':x.responseText)};x.onerror=function(){done('Connection lost')};x.send(body)}"
-    "function end(e){lock(false);if(e)say(e);else location.reload()}"
-    "function next(){var f=q.shift();if(!f){lock(false);if(bad.length)say(n+' added. Not added: '+bad.join('; '));else location.reload();return}"
-    "if(r.some(function(x){return x.n.replace('/','').toLowerCase()==f.name.toLowerCase()}))"
-    "{bad.push(f.name+' (already exists)');return next()}"
-    "say(f.name+': 0%');post('u',d+f.name,f.name,f,function(e){if(e)bad.push(f.name+' ('+e.trim()+')');else n++;next()})}"
-    "$('u').onclick=function(){$('f').value='';$('f').click()};"
-    "$('f').onchange=function(){q=[].slice.call($('f').files);if(!q.length)return;bad=[];n=0;lock(true);next()};"
-    "$('w').onclick=function(){$('g').hidden=!$('g').hidden;if(!$('g').hidden)$('n').focus()};"
-    "$('g').onsubmit=function(e){e.preventDefault();var v=$('n').value.trim();if(!v)return say('Type a folder name');lock(true);"
-    "post('m',d+v,'','',end)};"
-    "function act(k,p,v){lock(true);post(k,p,v||'','',end)}"
-    "function btn(c,s,f){var b=document.createElement('button');b.textContent=s;b.onclick=f;c.append(' ',b);return b}"
-    "(function(){var s=$('s'),v=s.dataset.v.split('-'),e=[],h=document.createElement('span'),z;"
-    "function sel(t,o,i){var l=document.createElement('label'),x=document.createElement('select');"
-    "o.forEach(function(p){x.add(new Option(p[1],p[0]))});x.value=v[i];x.onchange=show;l.append(t+': ',x);s.append(l,' ');e.push(x)}"
-    "function show(){var c=e[0].value,p=e[1].value,q=e[2].value,d=e[3].value;"
-    "if(this==e[0]&&c!='n')p=e[1].value=c=='g'?240:220;"
-    "e[1].disabled=e[2].disabled=e[3].disabled=c=='n';e[5].disabled=e[4].value=='0';"
-    "h.textContent=c=='s'?'For DOS: SET BLASTER=A'+p+' I'+q+' D'+d+' T3':c=='g'?'For DOS: SET ULTRASND='+[p,d,d,q,q]:''}"
-    "s.append('Sound at each start. ');"
-    "sel('Card',[['n','None'],['s','Sound Blaster'],['g','Ultrasound']],0);sel('Port',[[220,220],[240,240]],1);"
-    "sel('IRQ',[[3,3],[5,5],[7,7]],2);sel('DMA',[[1,1],[3,3]],3);sel('MIDI',[[0,'Off'],[1,'On']],4);"
-    "sel('MIDI instruments',[[0,'General MIDI'],[1,'Roland MT-32']],5);"
-    "z=btn(s,'Save sound',function(){lock(true);post('s','/'+e.map(function(x){return x.value}).join('-'),'','',"
-    "function(m){lock(false);say(m||'Sound saved. It is active now, and at each start.')})});"
-    "if(s.dataset.off)s.append(' Sound is Off in the PicoMEM setup menu: it will not start with the PC.');"
-    "s.append(' ',h);show()})();"
-    "(function(){var v=$('v'),h=document.createElement('input'),U='/PMUPDATE.UF2',g,b;h.type='file';h.accept='.uf2';"
-    "btn(v,'Update firmware',function(){h.value='';h.click()});"
-    "h.onchange=function(){var f=h.files[0];if(g)g.remove();if(!f)return;"
-    "if(!/\\.uf2$/i.test(f.name)){say('Choose a .uf2 file');return}"
-    "g=document.createElement('p');v.append(g);g.append('Leave your programs and go to the DOS prompt first. The card restarts to install it: "
-    "do not turn the PC off before this page says so. ');b=btn(g,'Install '+f.name,function(){g.remove();lock(true);"
-    "post('x',U,'','',function(){post('u',U,'Sending the firmware',f,function(e){if(e){lock(false);say(e);return}say('Checking the firmware...');"
-    "post('w',U,'','',function(e){lock(false);if(e){say(e);return}$('u').disabled=$('w').disabled=true;wait(Date.now())})})})})};"
-    "function wait(t){say('Installing, about 2 minutes. Do not turn the PC off. '+Math.floor((Date.now()-t)/1000)+' s');"
-    "if(Date.now()-t>3e5){say('The card does not answer. Turn the PC off and on, then reload this page. If the card does not start, program it with the USB cable.');return}"
-    "if(Date.now()-t<2e4){setTimeout(wait,1000,t);return}"
-    "var x=new XMLHttpRequest();x.open('GET','/');x.timeout=4000;x.onloadend=function(){var p=x.status==200&&new DOMParser().parseFromString(x.responseText,'text/html').getElementById('v');"
-    "if(!p){setTimeout(wait,2000,t);return}"
-    "if(p.dataset.r=='ok'){v.querySelector('span').textContent=p.querySelector('span')?p.querySelector('span').textContent:'?';"
-    "post('x',U,'','',function(){say('Firmware installed. Turn the PC off and on now.')})}"
-    "else say('Not installed: '+(p.dataset.r||'the card has restarted')+'. Turn the PC off and on, the old firmware is still there.')};x.send()}})();"
-    "[].forEach.call(document.querySelectorAll('.e'),function(b){b.onclick=function(){act(b.value,'/')}});"
-    "r.forEach(function(x){if(!x.querySelector('a'))return;var c=x.cells[0],m=x.n.replace('/','');"
-    "if(/^\\/floppy\\//i.test(d)&&/\\.img$/i.test(x.n))['a','b'].forEach(function(k){btn(c,'Put in '+k.toUpperCase()+':',function(){act(k,d+m)})});"
-    "var o=btn(c,'More',function(){o.remove();"
-    "var a=btn(c,'Rename',function(){a.remove();var i=document.createElement('input');i.value=m;c.append(' ',i);"
-    "btn(c,'Save name',function(){var v=i.value.trim();if(v&&v!=m)act('r',d+m,v)});i.focus()});"
-    "var z=btn(c,'Delete',function(){if(z.ok)act('x',d+m);else{z.ok=1;z.textContent='Click again to delete forever'}})})});</script>";
 static bool expired(uint32_t since, uint32_t ms) { return (uint32_t)(sys_now() - since) >= ms; }
 
 // Forget the upload and delete the temporary file
@@ -229,43 +149,60 @@ static void reply_error(web_conn_t *c, const char *status, const char *extra, co
     }
 }
 
-static void build_head(web_conn_t *c)
+// Start of the page, the same for all the folders. Too big for the buffer : in more than one time
+static void build_start(web_conn_t *c)
 {
     web_out_t o;
     web_out_init(&o, c->out, sizeof c->out);
-    web_out_str(&o, page_head);
+    if (!c->tail_pos) web_out_str(&o, HTTP_PAGE);
+    size_t left = sizeof page_head - 1 - c->tail_pos, room = o.size - o.len - 1;
+    if (left > room) left = room;
+    memcpy(o.buf + o.len, page_head + c->tail_pos, left);
+    o.len += left;
+    c->tail_pos += (uint16_t)left;
+    c->state = ST_PAGE;
+    if (c->tail_pos == sizeof page_head - 1) { c->tail_pos = 0; c->state = ST_HEAD; }
+    set_out(c, &o);
+}
+
+static void build_head(web_conn_t *c)
+{
+    web_out_t o;
+    char s[24];
+    web_out_init(&o, c->out, sizeof c->out);
+    web_out_html(&o, pm_update_result());
+    web_out_str(&o, page_result);
+    web_out_str(&o, PM_FW_NAME);
+    web_out_str(&o, page_name);
+    pm_soundcfg_text(s, sizeof s);
+    web_out_str(&o, s);
+    if (!pm_soundcfg_enabled()) web_out_str(&o, "-off");
+    web_out_str(&o, page_sound);
     web_out_html(&o, c->path);
     if (c->path[1]) {                        // Not the root : Link to the parent folder
         static char up[WEB_PATH_SIZE];       // Not on the stack : 2KB only
         strcpy(up, c->path);
-        char *s = strrchr(up, '/');
-        if (s == up) s++;
-        *s = 0;
+        char *e = strrchr(up, '/');
+        if (e == up) e++;
+        *e = 0;
         web_out_str(&o, " &nbsp; <a href=\"/?d=");
         web_out_url(&o, up);
         web_out_str(&o, "\">Up one folder</a>");
     }
-    web_out_str(&o, "</nav><p>In the PC:");
+    web_out_str(&o, page_path);
     for (uint8_t i = 0; i < 2; i++) {
         static char disk[96];
         web_floppy_name(i, disk, sizeof disk);
-        web_out_str(&o, i ? " &nbsp; <b>B:</b> " : " <b>A:</b> ");
+        web_out_str(&o, i ? "<span><b>B:</b> " : "<span><b>A:</b> ");
         web_out_html(&o, disk);
-        web_out_str(&o, i ? " <button class=e value=b>Eject B:</button>" : " <button class=e value=a>Eject A:</button>");
+        web_out_str(&o, i ? " <button class=e value=b>Eject B:</button></span>" : " <button class=e value=a>Eject A:</button></span>");
     }
-    {
-        char s[24];
-        pm_soundcfg_text(s, sizeof s);
-        web_out_str(&o, "</p><p id=s data-v=\"");
-        web_out_str(&o, s);
-        web_out_str(&o, pm_soundcfg_enabled() ? "\">" : "\" data-off=1>");
-    }
-    web_out_str(&o, "</p><p id=v data-r=\"");
-    web_out_html(&o, pm_update_result());
-    web_out_str(&o, "\">Firmware: <span>" PM_FW_NAME "</span>");
-    web_out_str(&o, page_table);
-    if (!o.ok) { reply_error(c, "400 Bad Request", "", "Folder name too long"); return; }
-    c->state = ST_LIST;
+    web_out_str(&o, page_drives);
+    if (!o.ok) {                             // Path too long. The answer has started : end the page
+        web_out_init(&o, c->out, sizeof c->out);
+        web_out_str(&o, "\"></section><p>Folder name too long");
+        c->state = ST_FLUSH;
+    } else c->state = ST_LIST;
     set_out(c, &o);
 }
 
@@ -580,7 +517,8 @@ static void start_response(web_conn_t *c)
         return;
     }
     c->dir_open = true;
-    build_head(c);
+    c->tail_pos = 0;
+    build_start(c);
 }
 
 // Exact check of a file of the folder. The SD is already enabled
@@ -851,6 +789,8 @@ void web_server_poll(void)
             return;
         }
         if (c->state == ST_FILE) { if (!build_file(c)) { conn_abort(c); return; } }
+          else if (c->state == ST_PAGE) build_start(c);
+          else if (c->state == ST_HEAD) build_head(c);
           else build_list(c);
     }
     uint16_t n = c->out_len - c->out_pos, room = tcp_sndbuf(c->pcb);
