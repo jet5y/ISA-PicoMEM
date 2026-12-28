@@ -11,6 +11,7 @@
 /*
 
 1.0.1 : Add TDY Port 300, Add SB Port 250
+1.0.5 : /mpu 0 does disable the MPU, Add /mt32
 
 */
 
@@ -59,7 +60,7 @@ typedef struct gus_conf {
 gus_conf_t gusconf;
 
 void banner(void) {
-    printf("PicoMEM Init Rev 1.0.4 by FreddyV, 27/09/2026\n");
+    printf("PicoMEM Init Rev 1.0.5 by FreddyV, 28/12/2026\n");
 }
 
 void usage()
@@ -80,6 +81,7 @@ void usage()
 #if PICOMEM2
     fprintf(stderr, "    /gus x   - Gravis UltraSound (0:Off 1:On) use the ULTRSND values\n");
     fprintf(stderr, "    /mpu x   - MPU/General MIDI  (0:Off 1:330 or 300,320,340,360)\n");
+    fprintf(stderr, "    /mt32 x  - MT-32 instruments (0:Off 1:On) for the Roland MT-32 games\n");
     fprintf(stderr, "    /font x  - GM Renderer       (0: ArdSynth 1: TinySoundFont)\n");
 #endif
     fprintf(stderr, "    /diag    - Start in Diagnostic Mode\n");
@@ -502,7 +504,11 @@ int main(int argc, char* argv[]) {
             printf(" - MPU/General MIDI : ");
             if (check_valid_w(&MPUPortList[0],tmp_uint16,MPU_PORTS))
                {
-                if (tmp_uint16==0) printf("Disable\n");
+                if (tmp_uint16==0) 
+                   {
+                    pm_io_cmd(CMD_MPU_CMD,0);
+                    printf("Disable\n");
+                   }
                   else {
                       tmp_uint8=pm_io_cmd(CMD_MPU_CMD,tmp_uint16);
                       if (tmp_uint8) 
@@ -516,6 +522,21 @@ int main(int argc, char* argv[]) {
                  {
                   printf("Invalid port (%X)\n",tmp_uint16);
                  }
+        } else if (stricmp(argv[i], "/mt32") == 0) {    // MT-32 instruments
+            process_port_opt(tmp_uint16);
+            printf(" - MT-32 instruments : ");
+            if (tmp_uint16>1) {
+                printf("Invalid value %d\n", tmp_uint16);
+                return 4;
+            }
+            tmp_uint8=pm_io_cmd(CMD_MPU_CMD,0xFE02+tmp_uint16);           // The older firmwares return an error
+            if (!tmp_uint8 && tmp_uint16) tmp_uint8=pm_io_cmd(CMD_MPU_CMD,1);   // Enable the MIDI if it is not
+            if (tmp_uint8) 
+                {
+                printf("Error:");
+                display_error(tmp_uint8);
+                return 1;
+                } else printf(tmp_uint16 ? "On\n" : "Off\n");
         } else if (stricmp(argv[i], "/font") == 0) {    // MPU renderer
             if (i + 1 >= argc) {
                 usage();

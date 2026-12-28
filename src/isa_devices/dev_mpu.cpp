@@ -148,6 +148,23 @@ static void  pmtsf_free(void* ptr)
 
 tsf* tsfrenderer = NULL;
 
+#include "mpu_mt32.h"
+static bool mpu_mt32=false;   // The game plays for a MT-32
+
+// Set the instruments of all the channels to the General MIDI or MT-32 default
+static void mpu_default_channels()
+{
+  if (!tsfrenderer) return;
+  for (int channel = 0; channel < 16; channel++) {
+    tsf_channel_sounds_off_all(tsfrenderer, channel);
+    tsf_channel_midi_control(tsfrenderer, channel, 121, 0); // 121 = reset controller
+    uint8_t program = (mpu_mt32 && channel >= 1 && channel <= 8) ? mt32_to_gm[mt32_default_program[channel-1]] : 0;
+    if (channel == MT32_DRUM_CH) tsf_channel_set_presetnumber(tsfrenderer, channel, mpu_mt32 ? MT32_DRUM_KIT : 0, 1); // Not a piano
+       else tsf_channel_set_presetnumber(tsfrenderer, channel, program, 0);
+    if (mpu_mt32) tsf_channel_set_pitchrange(tsfrenderer, channel, MT32_BEND_RANGE);
+  }
+}
+
 /* 0x330: data port
  * 0x331: read: status port
  *       write: command port
@@ -273,9 +290,7 @@ uint8_t pm_tsf_renderer_init()
       }
       tsf_set_output(tsfrenderer, TSF_STEREO_INTERLEAVED, OUTPUT_SAMPLERATE, -3.0f);
       tsf_set_max_voices(tsfrenderer, 32);
-      for (int channel = 0; channel < 16; channel++) {
-        tsf_channel_midi_control(tsfrenderer, channel, 121, 0); // 121 = reset controller
-      }
+      mpu_default_channels();
     } else {
       PM_INFO("TSF: soundfont load FAILED\n");
       return CMDERR_MEM_ERR;  // Not enough memory
@@ -328,15 +343,15 @@ void dev_mpu_remove()
 {
  PM_INFO("Remove MPU Device\n");        
  if (dev_mpu_active)  {
+   dev_mpu_active=false;            // Otherwise can't be enabled again
+   dev_audiomix.dev_active = dev_audiomix.dev_active & ~AD_MPU;
    DelPortType(DEV_MPU);
    mpu_fifo_end();  // Unallocate the mpu fifo 
    if (PM_Config->MIDI_RENDERER == 1) {
      ardsynth_renderer_close();
    } else {
-     if (tsfrenderer) {
-       tsf_close( tsfrenderer );
-       tsfrenderer=NULL;
-     }
+     // Keep the sound font loaded : tsf_close would free the samples, but they are in the Flash
+     mpu_default_channels();
    }
   }
 }
@@ -367,6 +382,7 @@ void dev_mpu_process_messages()
               } else
 */               
               {
+              if (mpu_mt32 && !mt32_translate(midi_msg_tx_cache)) cmd_ch=0;   // 0 : Ignored
               switch (cmd_ch & 0xF0) {
                case 0xD0:
                //  PM_INFO("Channel Pressure %d\n", midi_msg_tx_cache[1]);
@@ -411,12 +427,15 @@ void dev_mpu_process_messages()
                  if (PM_Config->MIDI_RENDERER == 1)
                    ardsynth_renderer_message(cmd_ch, midi_msg_tx_cache[1], midi_msg_tx_cache[2]);
                  else if (tsfrenderer)
-                   tsf_channel_midi_control(tsfrenderer, cmd_ch & 0x0F, midi_msg_tx_cache[1], midi_msg_tx_cache[2]);
+                   {
+                    tsf_channel_midi_control(tsfrenderer, cmd_ch & 0x0F, midi_msg_tx_cache[1], midi_msg_tx_cache[2]);
+                    if (mpu_mt32 && midi_msg_tx_cache[1]==121) tsf_channel_set_pitchrange(tsfrenderer, cmd_ch & 0x0F, MT32_BEND_RANGE);
+                   }
                 break;
              }
             }
 
-            midi_in_message_tx = false;
+            midi_msg_tx_cnt = 0;   // Running status : The next data can use the same command
             }                         
            midi_msg_tx_cnt++;
           }
@@ -485,6 +504,9 @@ void dev_mpu_iow(uint32_t Addr,uint8_t Data)
                         return;  // Should never happens as the host code should check the status first
                      }
 
+                  if (Data >= 0xF8) return;         // Real time messages : Not used, can be in the middle of another one
+                  if (midi_in_sysex && Data >= 0x80 && Data != 0xF7) midi_in_sysex = false;   // SysEx without end
+
                   if (midi_in_sysex) {  // PicoMEM : Ignore sysex
                         PM_INFO("SYSEX\n");
                           // midi_buffer[midi_ptr++] = value;
@@ -500,8 +522,13 @@ void dev_mpu_iow(uint32_t Addr,uint8_t Data)
                   if (Data == 0xF0) {
                //         PM_INFO("SYSEX (F0)\n");
                         midi_in_sysex = true;
+                        midi_in_message = false;
                         return;
                        }                         
+                  if (Data > 0xF0) {                // Other system messages : Not used
+                        midi_in_message = false;
+                        return;
+                       }
 
                   if ((Data & 0xF0) >= 0x80) {  // The value is a message Start
                        midi_msg_len=midi_lengths[(Data>>4)-8];
@@ -517,7 +544,7 @@ void dev_mpu_iow(uint32_t Addr,uint8_t Data)
                         if (midi_msg_len==midi_msg_cnt) 
                            {
                    //         PM_INFO("\n",Data);
-                            midi_in_message = false; //Stop sending until next valid message/command
+                            midi_msg_cnt = 0;  // Running status : The next data can use the same command
                            }
                         midi_msg_cnt++;
                        }
@@ -587,6 +614,10 @@ uint8_t dev_mpu_define_renderer(uint8_t renderer)
   } else if (renderer == 1) {
     PM_INFO("[MPU] Define TinySoundFont renderer\n");
     PM_Config->MIDI_RENDERER = 0;
+  } else if (renderer == 2 || renderer == 3) {      // General MIDI / MT-32 instruments
+    mpu_mt32 = (renderer == 3);
+    PM_INFO("[MPU] MT-32: %d\n", mpu_mt32);
+    mpu_default_channels();
   } else {
     PM_INFO("[MPU] Invalid renderer %d\n", renderer);
     return CMDERR_WRONG_ARG;

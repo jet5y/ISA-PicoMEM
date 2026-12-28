@@ -1951,7 +1951,7 @@ void PM_ExecCMD()
 
    // MPU/General MIDI : 0 : Off 1: On default or port, return install status
    // Cmd_DataH=0xFF : Return the install status
-   // Cmd_DataH=0xFE : Set the MPU Type 
+   // Cmd_DataH=0xFE : Set the MPU Type (0,1 : Renderer 2 : General MIDI instruments 3 : MT-32 instruments)
    case CMD_MPU_CMD:
 #if USE_MPU
       PM_INFO("MPU Command: %x %x\n",PM_CmdDataH,PM_CmdDataL);
