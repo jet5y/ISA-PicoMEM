@@ -36,15 +36,16 @@ extern bool PM_PICO_EnablePSRAM(void);
 #define UP_RING          8192      // Power of 2, more than the TCP window
 #define UP_BLOCK         4096      // Written to the SD at once
 #define UP_TMP           "0:/" WEB_TMP_NAME
+#define BK_EMPTY_MS      8         // Backup : max time reading empty blocks in one poll
 
-typedef enum { ST_FREE = 0, ST_HEADERS, ST_START, ST_PAGE, ST_HEAD, ST_LIST, ST_TAIL, ST_FILE, ST_UPLOAD, ST_CHECK, ST_FLUSH } web_state_t;
+typedef enum { ST_FREE = 0, ST_HEADERS, ST_START, ST_PAGE, ST_HEAD, ST_LIST, ST_TAIL, ST_FILE, ST_BACKUP, ST_UPLOAD, ST_CHECK, ST_FLUSH } web_state_t;
 
 typedef struct {
     struct tcp_pcb *pcb;
     web_state_t state;
     uint32_t last_ms;              // Last progress
     bool first_line, is_get, bad, authed, auth_sent, dir_open, file_open, list_err;
-    bool is_post, our_page, has_len, eof;
+    bool is_post, our_page, has_len, eof, bk_send;
     uint16_t line_len;
     bool line_long;
     char line[WEB_LINE_SIZE];
@@ -53,6 +54,7 @@ typedef struct {
     uint64_t left;                 // Bytes of the file still to read, or to write (Upload)
     uint64_t body_in;              // Bytes of the request body still to receive
     uint16_t out_len, out_pos, tail_pos;
+    _Alignas(4) char bk_head[4];   // Backup : before the data in out
     _Alignas(4) char out[WEB_OUT_SIZE];
 } web_conn_t;
 
@@ -267,6 +269,93 @@ static bool build_file(web_conn_t *c)
     return true;
 }
 
+/* Backup of an image used by the PC. The answer has no length : blocks of 4 KB, each one after 4 bytes :
+ * number of empty blocks (All 0) before it (16 bits), then 1 if a block follows, 0 at the end, then 'B'.
+ * The page knows the size of the part, and asks it again if it is not complete.
+ * GET  /?i=<path>&o=<part>  One part of 16 MB
+ * POST /?k=<path>           Start : answers the size of the image
+ * POST /?j=<path>           End : answers the numbers of the parts changed by the PC, to read again */
+static void reply_fr(web_conn_t *c, FRESULT fr);
+
+static void start_backup(web_conn_t *c, char op, const char *name, const char *part)
+{
+    FRESULT fr = FR_NOT_READY;
+    if (PM_EnableSD()) {
+        fr = f_open(&c->file, name, FA_READ);
+        c->file_open = fr == FR_OK;
+    }
+    PM_PICO_EnablePSRAM();
+    if (fr != FR_OK) { reply_error(c, "404 Not Found", "", "The disk image can't be read"); return; }
+    web_out_t o;
+    web_out_init(&o, c->out, sizeof c->out);
+    web_out_str(&o, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" SEC_HEADERS "\r\n");
+    char s[24];
+    if (op == 'k') {
+        for (int i = 0; i < WEB_CONNS; i++)
+            if (conns[i].state == ST_BACKUP) { reply_error(c, "409 Conflict", "", "Another backup is in progress"); return; }
+        if (!web_backup_begin(&c->file)) { reply_error(c, "409 Conflict", "", "Not possible with this disk image"); return; }
+        num_text(s, f_size(&c->file));
+        web_out_str(&o, s);
+        c->state = ST_FLUSH;
+    } else {
+        if (!web_backup_is(&c->file)) { reply_error(c, "409 Conflict", "", "The card has restarted, or the disk image was changed"); return; }
+        if (op == 'j') {
+            for (int i = web_backup_dirty(0); i >= 0; i = web_backup_dirty(i + 1)) {
+                snprintf(s, sizeof s, "%d ", i);
+                web_out_str(&o, s);
+            }
+            c->state = ST_FLUSH;
+        } else {
+            char *end;
+            unsigned long n = strtoul(part, &end, 10);
+            uint64_t pos = (uint64_t)n * WEB_BACKUP_PART, size = f_size(&c->file);
+            if (*part < '0' || *part > '9' || *end || n >= WEB_BACKUP_PARTS || pos >= size) { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
+            fr = FR_NOT_READY;
+            if (PM_EnableSD()) fr = f_lseek(&c->file, (FSIZE_t)pos);
+            PM_PICO_EnablePSRAM();
+            if (fr != FR_OK) { reply_fr(c, fr); return; }
+            c->left = size - pos < WEB_BACKUP_PART ? size - pos : WEB_BACKUP_PART;
+            web_backup_part((unsigned)n);    // Before the first read : a write of the PC from now marks it again
+            c->state = ST_BACKUP;
+            c->tail_pos = 0;                 // Empty blocks not yet sent
+        }
+    }
+    set_out(c, &o);
+}
+
+static bool empty_block(const char *b, UINT n)
+{
+    const uint32_t *p = (const uint32_t *)b;
+    for (n /= 4; n; n--) if (*p++) return false;
+    return true;
+}
+
+// Read until a block with data. False if the SD can't be read
+static bool build_backup(web_conn_t *c)
+{
+    uint32_t start = sys_now();
+    if (!web_backup_is(&c->file)) return false;
+    c->out_len = c->out_pos = 0;
+    while (c->left) {
+        UINT want = c->left < sizeof c->out ? (UINT)c->left : sizeof c->out, got = 0;
+        FRESULT fr = FR_NOT_READY;
+        if (PM_EnableSD()) fr = f_read(&c->file, c->out, want, &got);
+        PM_PICO_EnablePSRAM();
+        if (fr != FR_OK || got != want) return false;
+        c->left -= got;
+        c->last_ms = sys_now();
+        if (!empty_block(c->out, got)) { c->out_len = (uint16_t)got; break; }
+        c->tail_pos++;                       // 4096 maximum in a part
+        if (c->left && expired(start, BK_EMPTY_MS)) return true;     // Let the PC and the sound work
+    }
+    c->bk_head[0] = (char)c->tail_pos; c->bk_head[1] = (char)(c->tail_pos >> 8);
+    c->bk_head[2] = c->out_len != 0; c->bk_head[3] = 'B';
+    c->bk_send = true;
+    c->tail_pos = 0;
+    if (!c->left) c->state = ST_FLUSH;
+    return true;
+}
+
 static char full[WEB_PATH_SIZE + 2];         // Not on the stack : 2KB only
 static void make_full(web_conn_t *c) { strcpy(full, "0:"); strcat(full, c->path); }
 
@@ -474,11 +563,16 @@ static void start_response(web_conn_t *c)
     if (c->is_post && !c->our_page) { reply_error(c, "403 Forbidden", "", "Use the PicoMEM page"); return; }
     if (strcmp(c->path, "/") != 0) { reply_error(c, "404 Not Found", "", "Not found"); return; }
     char op = q && q[0] && q[1] == '=' ? q[0] : 0;
-    if (c->is_post && op != 'u' && op != 'm' && op != 'a' && op != 'b' && op != 'x' && op != 'r' && op != 's' && op != 'w') { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
-    if (op == 'f' || op == 'd' || c->is_post) {
+    if (c->is_post && op != 'u' && op != 'm' && op != 'a' && op != 'b' && op != 'x' && op != 'r' && op != 's' && op != 'w' && op != 'k' && op != 'j') { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
+    const char *part = "";
+    if (op == 'f' || op == 'd' || op == 'i' || c->is_post) {
         char *amp = strchr(q, '&');
         if (amp) *amp = 0;
         new_name[0] = 0;
+        if (op == 'i' && amp && strncmp(amp + 1, "o=", 2) == 0) {
+            snprintf(new_name, sizeof new_name, "%.8s", amp + 3);
+            part = new_name;
+        }
         if (op == 'r') {                     // "/?r=<path>&n=<new name>"
             if (amp && strncmp(amp + 1, "n=", 2) == 0) {
                 new_name[0] = '/';
@@ -494,6 +588,11 @@ static void start_response(web_conn_t *c)
 
     make_full(c);
     if (c->is_post && (op == 'a' || op == 'b')) { change_floppy(c, op == 'b'); return; }
+    if (op == 'i' || (c->is_post && (op == 'k' || op == 'j'))) {
+        if (web_name_hidden(strrchr(c->path, '/') + 1)) reply_error(c, "404 Not Found", "", "File not found");
+          else start_backup(c, op, full, part);
+        return;
+    }
     if (c->is_post && op == 's') { change_sound(c); return; }
     if (c->is_post && op == 'w') { start_check(c); return; }
     if (c->is_post) {
@@ -781,7 +880,7 @@ void web_server_poll(void)
     if (c->state == ST_UPLOAD) { do_upload(c); return; }
     if (c->state == ST_CHECK) { do_check(c); return; }
 
-    if (c->out_pos == c->out_len) {
+    if (c->out_pos == c->out_len && !c->bk_send) {
         if (c->state == ST_FLUSH) {
             // Closing during an upload would hide the answer from the browser
             if (c->body_in && !c->eof && !expired(c->last_ms, WEB_DRAIN_MS)) return;
@@ -789,9 +888,17 @@ void web_server_poll(void)
             return;
         }
         if (c->state == ST_FILE) { if (!build_file(c)) { conn_abort(c); return; } }
+          else if (c->state == ST_BACKUP) { if (!build_backup(c)) { conn_abort(c); return; } }
           else if (c->state == ST_PAGE) build_start(c);
           else if (c->state == ST_HEAD) build_head(c);
           else build_list(c);
+    }
+    if (c->bk_send) {
+        if (tcp_sndbuf(c->pcb) < sizeof c->bk_head ||
+            tcp_write(c->pcb, c->bk_head, sizeof c->bk_head, TCP_WRITE_FLAG_COPY | (c->out_len ? TCP_WRITE_FLAG_MORE : 0)) != ERR_OK) return;
+        c->bk_send = false;
+        c->last_ms = sys_now();
+        if (!c->out_len) tcp_output(c->pcb);
     }
     uint16_t n = c->out_len - c->out_pos, room = tcp_sndbuf(c->pcb);
     if (n > room) n = room;

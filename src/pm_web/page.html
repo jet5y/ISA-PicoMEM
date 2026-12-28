@@ -37,7 +37,7 @@ li.now{font-weight:700}li.done::after{content:" - done"}code{font-size:1.05em}
 <input type=file id=f multiple hidden><button id=u>Upload here</button> <button id=w>New folder</button>
 <form id=g hidden><label>Folder name: <input id=n size=20></label><button id=k>Create</button></form>
 <table><thead><tr><th>Name<th>Size<th>Modified</thead><tbody id=t>{ROWS}</table>
-<p class=note>Click a file to download it. A disk image in use by the PC can't be downloaded, eject the floppy first. Image names: 13 characters maximum before .IMG.
+<p class=note>Click a file to download it. For a disk image in use by the PC, use <b>Back up</b>: the PC must stay at the DOS prompt until the end. Image names: 13 characters maximum before .IMG.
 <p><b>DO NOT change a floppy while the PC is reading or writing it.</b></section><script>
 var $=function(i){return document.getElementById(i)},t=$('t'),r=[].slice.call(t.rows),q=[],bad=[],n=0,busy=false,tab='';
 r.forEach(function(x){x.n=x.cells[0].firstChild.textContent});
@@ -65,10 +65,35 @@ $('f').onchange=function(){q=[].slice.call($('f').files);if(!q.length)return;bad
 $('w').onclick=function(){$('g').hidden=!$('g').hidden;if(!$('g').hidden)$('n').focus()};
 $('g').onsubmit=function(e){e.preventDefault();var v=$('n').value.trim();if(!v)return say('Type a folder name');lock(true);post('m',d+v,'','',end)};
 [].forEach.call(document.querySelectorAll('.e'),function(b){b.onclick=function(){act(b.value,'/')}});
+function save(b,name){var l=document.createElement('a');l.href=URL.createObjectURL(b);l.download=name;document.body.append(l);l.click();l.remove();setTimeout(function(){URL.revokeObjectURL(l.href)},600000)}
 function get(a,name){var x=new XMLHttpRequest();lock(true);say('Downloading '+name+'. DO NOT CLOSE THIS PAGE.','warn');bar(0);x.open('GET',a.href);x.responseType='blob';
 x.onprogress=function(e){if(e.total)bar(e.loaded*100/e.total)};x.onerror=function(){lock(false);say('Download failed: connection lost')};
 x.onload=function(){lock(false);if(x.status!=200){say('Download failed: the file is in use or the SD card can\'t be read');return}
-var l=document.createElement('a');l.href=URL.createObjectURL(x.response);l.download=name;document.body.append(l);l.click();l.remove();setTimeout(function(){URL.revokeObjectURL(l.href)},60000);say(name+' downloaded.','ok')};x.send()}
+save(x.response,name);say(name+' downloaded.','ok')};x.send()}
+var PART=16777216;
+function decode(b,len){var v=new Uint8Array(b),o=null,i=0,p=0;
+while(p<len){if(i+4>v.length||v[i+3]!=66)return null;p+=(v[i]|v[i+1]<<8)*4096;var f=v[i+2];i+=4;
+if(f){var n=Math.min(4096,len-p);if(n<=0||i+n>v.length)return null;if(!o)o=new Uint8Array(len);o.set(v.subarray(i,i+n),p);i+=n;p+=n}}
+return i==v.length?{d:o}:null}
+function backup(path,name){var size,parts=[],todo=[],total,did=0,round=0,t0=Date.now(),none={};
+function req(m,u,type,ok,bad){var x=new XMLHttpRequest();x.open(m,u);x.responseType=type;x.setRequestHeader('X-PicoMEM','1');var w;function live(){clearTimeout(w);w=setTimeout(function(){x.abort()},90000)}x.onprogress=live;live();
+x.onload=function(){clearTimeout(w);if(x.status==200)ok(x.response);else bad(x.status,type=='text'?x.responseText:'')};x.onerror=x.onabort=function(){clearTimeout(w);bad(0,'')};x.send()}
+function stop(w){lock(false);say('THE BACKUP IS NO GOOD, nothing was saved. '+w)}
+function show(){var s=(Date.now()-t0)/1000,l=did?Math.ceil(s/did*(total-did)/60):0;bar(did*100/total);
+say('Backing up '+name+(round?' (reading again what the PC changed)':'')+'. LEAVE THE PC AT THE DOS PROMPT. DO NOT CLOSE THIS PAGE.'+(did&&l?' About '+l+(l>1?' minutes':' minute')+' left.':''),'warn')}
+function ask(k,ok,n){req('POST','/?'+k+'='+encodeURIComponent(path),'text',ok,function(s,w){if(!s&&n<5)setTimeout(ask,2000,k,ok,n+1);else stop(w||'Connection lost.')})}
+function one(n){if(!todo.length)return ask('j',changed,0);var k=todo[0],len=Math.min(PART,size-k*PART);
+function again(s){if(s==409)return stop('The card has restarted, or the disk image was changed.');if(n<5)setTimeout(one,2000,n+1);else stop('Connection lost, or the SD card can\'t be read.')}
+req('GET','/?i='+encodeURIComponent(path)+'&o='+k,'arraybuffer',function(b){var r=decode(b,len);if(!r)return again(0);
+parts[k]=r.d?new Blob([r.d]):none[len]||(none[len]=new Blob([new Uint8Array(len)]));todo.shift();did++;show();one(0)},again)}
+function changed(s){todo=s.trim()?s.trim().split(' ').map(Number):[];if(!todo.length)return done();
+if(++round>5)return stop('The PC keeps writing to this disk. Exit all programs, go to the DOS prompt and try again.');total=did+todo.length;show();one(0)}
+function done(){var b=new Blob(parts,{type:'application/octet-stream'});if(b.size!=size)return stop('Wrong size.');
+var d=new Date(),z=function(v){return ('0'+v).slice(-2)},i=name.lastIndexOf('.'),f=name.slice(0,i).slice(0,8)+'-'+z(d.getMonth()+1)+z(d.getDate())+name.slice(i);
+lock(false);save(b,f);say('BACKUP FINISHED: '+f+'. Check that your browser has saved it. To restore it, upload it here, then choose it in the PicoMEM setup menu.','ok')}
+lock(true);show0();ask('k',function(s){size=+s;total=Math.ceil(size/PART);for(var i=0;i<total;i++)todo.push(i);show();one(0)},0);
+function show0(){total=1;show()}}
+r.forEach(function(x){if(x.dataset.u)btn(x.cells[0],'Back up',function(){if(!busy)backup(d+x.n,x.n)})});
 r.forEach(function(x){var a=x.querySelector('a');if(!a)return;var c=x.cells[0],m=x.n.replace('/',''),z=x.cells[1].textContent;
 if(x.dataset.d=='0'&&!(/ MB$/.test(z)&&parseFloat(z)>64))a.onclick=function(e){e.preventDefault();if(!busy)get(a,m)};
 if(/^\/floppy\//i.test(d)&&/\.img$/i.test(x.n))['a','b'].forEach(function(k){btn(c,'Put in '+k.toUpperCase()+':',function(){act(k,d+m)})});

@@ -118,6 +118,48 @@ bool web_image_in_use(const FIL *f)
     return false;
 }
 
+static const FIL *bk_file;                      // Image of the PC, NULL : No backup
+static FATFS *bk_fs;
+static DWORD bk_clust;
+static uint8_t bk_dirty[WEB_BACKUP_PARTS / 8];
+
+void web_backup_write(const FIL *f, uint32_t pos)
+{
+    if (f != bk_file) return;
+    pos /= WEB_BACKUP_PART;
+    bk_dirty[pos / 8] |= (uint8_t)(1u << (pos % 8));
+}
+
+bool web_backup_begin(const FIL *f)
+{
+    bk_file = NULL;
+    if (!f->obj.sclust || f_size(f) > (FSIZE_t)WEB_BACKUP_PART * WEB_BACKUP_PARTS || f_size(f) % 512) return false;
+    for (int i = 0; i < 6; i++) {
+        const FIL *m = mounted(i);
+        if (!m || m->obj.fs != f->obj.fs || m->obj.sclust != f->obj.sclust) continue;
+        memset(bk_dirty, 0, sizeof bk_dirty);
+        bk_fs = f->obj.fs; bk_clust = f->obj.sclust;
+        bk_file = m;
+        return true;
+    }
+    return false;
+}
+
+bool web_backup_is(const FIL *f)
+{
+    // The PC must still use the same image : The writes of another one are not seen
+    return bk_file && bk_file->obj.fs == bk_fs && bk_file->obj.sclust == bk_clust &&
+           f->obj.fs == bk_fs && f->obj.sclust == bk_clust && web_image_in_use(f);
+}
+
+void web_backup_part(unsigned part) { bk_dirty[part / 8] &= (uint8_t)~(1u << (part % 8)); }
+
+int web_backup_dirty(int part)
+{
+    for (; part < WEB_BACKUP_PARTS; part++) if (bk_dirty[part / 8] & (1u << (part % 8))) return part;
+    return -1;
+}
+
 bool web_image_maybe(const char *name, FSIZE_t size)
 {
     for (int i = 0; i < 6; i++) {

@@ -43,6 +43,9 @@ extern pio_spi_inst_t psram_spi;
 #include "dev_memory.h"   // Need access to the emulated RAM infos
 #include "pm_pccmd.h"
 #include "dev_audiomix.h"     // For Audio Pause / Resume
+#if PM_WEB
+#include "../pm_web/web_floppy.h"   // Backup of an image in use
+#endif
 
 extern "C" void sd_stream_flush(void);  // sd_card_spi.c : End the SD multi block access
 
@@ -285,6 +288,9 @@ Bit8u imageDisk::Write_AbsoluteSector(Bit32u sectnum, void *data) {
     FRESULT fr;
 
 	if (!(diskimg->flag & FA_WRITE)) return 0x03;  //03h : Write protected (Read only image)
+#if PM_WEB
+	web_backup_write(diskimg,bytenum);   // The backup of this image must read this part again
+#endif
 
 //PM_INFO("fwrite: pos %d - ",bytenum);
 	fr = f_lseek(diskimg,bytenum);
