@@ -21,6 +21,7 @@ If not, see <https://www.gnu.org/licenses/>.
 
 #define ISA_DBG_IO 0
 
+#include "pm_libs/pm_update.h"
 #include <stdio.h>
 #include <string.h>
 #include "pico/stdlib.h"
@@ -1185,6 +1186,12 @@ wm_display_core0hang();
 // wm_wifi_rm2_test();
 // =======================================================================
 #else
+#if BOARD_PM20
+if (pm_update_pending()) {   // Before anything else : one core, default clock
+    BOARD_Init_GPIO();
+    pm_update_boot();        // Restart at the end
+}
+#endif
 BOARD_Init();      // Init the Board (Pico OverClock)
 BOARD_Init_GPIO(); // Init the GPIOs for PicoMEM
 #endif

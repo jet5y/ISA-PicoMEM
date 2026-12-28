@@ -1606,6 +1606,26 @@ pm_soundcfg_load();
 return cfg_result;     
 }
 
+// Save only the images of the floppy drives : the other settings can be changed for the session only.
+// The file is changed in place, never emptied. Called by the web page, the SD must be enabled
+bool pm_SaveFloppyConfig()
+{
+  static FIL cfg;      // Too big for the stack
+  UINT bw;
+  const struct { FSIZE_t ofs; const void *data; UINT size; } part[] = {
+    { offsetof(PMCFG_t, FDD),           PM_Config->FDD,           sizeof PM_Config->FDD },
+    { offsetof(PMCFG_t, FDDPath),       PM_Config->FDDPath,       sizeof PM_Config->FDDPath },
+    { offsetof(PMCFG_t, FDD_Attribute), PM_Config->FDD_Attribute, sizeof PM_Config->FDD_Attribute } };
+
+  if (f_open(&cfg, "0:/PICOMEM.CFG", FA_OPEN_EXISTING | FA_READ | FA_WRITE) != FR_OK) return false;
+  bool ok = f_size(&cfg) == sizeof(PMCFG_t);        // Else the file of another version : Saved by the BIOS menu
+  for (auto &p : part)
+      ok = ok && f_lseek(&cfg, p.ofs) == FR_OK && f_write(&cfg, p.data, p.size, &bw) == FR_OK && bw == p.size;
+  if (f_close(&cfg) != FR_OK) ok = false;
+  if (!ok) PM_WARNING("[DSK][CFG] Floppy images not saved\n");
+  return ok;
+}
+
 uint8_t pm_SaveConfig()
 {
   const char cfgn[]="0:/PICOMEM.CFG";

@@ -9,6 +9,8 @@
 #include "web_guard.h"
 #include "web_floppy.h"
 #include "../pm_libs/pm_soundcfg.h"
+#include "../pm_libs/pm_update.h"
+#include "../pm_libs/pm_uf2.h"
 #include "web_samefile.h"
 #include <stdio.h>
 #include <string.h>
@@ -35,7 +37,7 @@ extern bool PM_PICO_EnablePSRAM(void);
 #define UP_BLOCK         4096      // Written to the SD at once
 #define UP_TMP           "0:/" WEB_TMP_NAME
 
-typedef enum { ST_FREE = 0, ST_HEADERS, ST_START, ST_LIST, ST_TAIL, ST_FILE, ST_UPLOAD, ST_FLUSH } web_state_t;
+typedef enum { ST_FREE = 0, ST_HEADERS, ST_START, ST_LIST, ST_TAIL, ST_FILE, ST_UPLOAD, ST_CHECK, ST_FLUSH } web_state_t;
 
 typedef struct {
     struct tcp_pcb *pcb;
@@ -67,6 +69,10 @@ _Alignas(4) static uint8_t up_ring[UP_RING];
 #if TCP_WND > UP_RING
 #error "UP_RING too small"
 #endif
+static pm_uf2_t fw;                          // Firmware file being checked
+static web_conn_t *fw_owner;
+static bool fw_go;                           // Checked : Restart when the answer is sent
+static uint32_t fw_go_ms;
 static char web_password[64];
 static unsigned fails;
 static uint32_t lock_start;
@@ -138,6 +144,22 @@ static const char page_tail[] =
     "function(m){lock(false);say(m||'Sound saved. It is active now, and at each start.')})});"
     "if(s.dataset.off)s.append(' Sound is Off in the PicoMEM setup menu: it will not start with the PC.');"
     "s.append(' ',h);show()})();"
+    "(function(){var v=$('v'),h=document.createElement('input'),U='/PMUPDATE.UF2',g,b;h.type='file';h.accept='.uf2';"
+    "btn(v,'Update firmware',function(){h.value='';h.click()});"
+    "h.onchange=function(){var f=h.files[0];if(g)g.remove();if(!f)return;"
+    "if(!/\\.uf2$/i.test(f.name)){say('Choose a .uf2 file');return}"
+    "g=document.createElement('p');v.append(g);g.append('Leave your programs and go to the DOS prompt first. The card restarts to install it: "
+    "do not turn the PC off before this page says so. ');b=btn(g,'Install '+f.name,function(){g.remove();lock(true);"
+    "post('x',U,'','',function(){post('u',U,'Sending the firmware',f,function(e){if(e){lock(false);say(e);return}say('Checking the firmware...');"
+    "post('w',U,'','',function(e){lock(false);if(e){say(e);return}$('u').disabled=$('w').disabled=true;wait(Date.now())})})})})};"
+    "function wait(t){say('Installing, about 2 minutes. Do not turn the PC off. '+Math.floor((Date.now()-t)/1000)+' s');"
+    "if(Date.now()-t>3e5){say('The card does not answer. Turn the PC off and on, then reload this page. If the card does not start, program it with the USB cable.');return}"
+    "if(Date.now()-t<2e4){setTimeout(wait,1000,t);return}"
+    "var x=new XMLHttpRequest();x.open('GET','/');x.timeout=4000;x.onloadend=function(){var p=x.status==200&&new DOMParser().parseFromString(x.responseText,'text/html').getElementById('v');"
+    "if(!p){setTimeout(wait,2000,t);return}"
+    "if(p.dataset.r=='ok'){v.querySelector('span').textContent=p.querySelector('span')?p.querySelector('span').textContent:'?';"
+    "post('x',U,'','',function(){say('Firmware installed. Turn the PC off and on now.')})}"
+    "else say('Not installed: '+(p.dataset.r||'the card has restarted')+'. Turn the PC off and on, the old firmware is still there.')};x.send()}})();"
     "[].forEach.call(document.querySelectorAll('.e'),function(b){b.onclick=function(){act(b.value,'/')}});"
     "r.forEach(function(x){if(!x.querySelector('a'))return;var c=x.cells[0],m=x.n.replace('/','');"
     "if(/^\\/floppy\\//i.test(d)&&/\\.img$/i.test(x.n))['a','b'].forEach(function(k){btn(c,'Put in '+k.toUpperCase()+':',function(){act(k,d+m)})});"
@@ -238,6 +260,9 @@ static void build_head(web_conn_t *c)
         web_out_str(&o, s);
         web_out_str(&o, pm_soundcfg_enabled() ? "\">" : "\" data-off=1>");
     }
+    web_out_str(&o, "</p><p id=v data-r=\"");
+    web_out_html(&o, pm_update_result());
+    web_out_str(&o, "\">Firmware: <span>" PM_FW_NAME "</span>");
     web_out_str(&o, page_table);
     if (!o.ok) { reply_error(c, "400 Bad Request", "", "Folder name too long"); return; }
     c->state = ST_LIST;
@@ -385,6 +410,7 @@ static void change_floppy(web_conn_t *c, uint8_t drive)
         [WF_OTHER_DRIVE] = { "409 Conflict", "This image is already in the other drive" },
         [WF_BUSY]        = { "409 Conflict", "Drive A: is used by the CD-ROM boot" },
         [WF_SD]          = { "503 Service Unavailable", "SD card error" },
+        [WF_NOT_SAVED]   = { "503 Service Unavailable", "Changed, but not saved: the PicoMEM setup image is back after a restart" },
     };
     web_floppy_res_t res = WF_SD;
     if (PM_EnableSD()) res = web_floppy_set(drive, c->path);
@@ -404,6 +430,40 @@ static void change_sound(web_conn_t *c)
     };
     pm_soundcfg_res_t res = pm_soundcfg_set(c->path + 1);
     reply_error(c, t[res].status, "", t[res].text);
+}
+
+// Check the firmware file, then restart to install it
+static void start_check(web_conn_t *c)
+{
+    if (fw_go || (fw_owner && fw_owner->state == ST_CHECK)) { reply_error(c, "409 Conflict", "", "An update is already in progress"); return; }
+    FRESULT fr = FR_NOT_READY;
+    if (PM_EnableSD()) {
+        fr = f_open(&c->file, PM_UPDATE_FILE, FA_READ);
+        c->file_open = fr == FR_OK;
+    }
+    PM_PICO_EnablePSRAM();
+    if (fr != FR_OK) { reply_fr(c, fr == FR_NO_FILE ? FR_NO_PATH : fr); return; }
+    fw_owner = c;
+    pm_uf2_start(&fw);
+    c->last_ms = sys_now();
+    c->state = ST_CHECK;
+}
+
+static void do_check(web_conn_t *c)
+{
+    UINT got = 0;
+    FRESULT fr = FR_NOT_READY;
+    if (PM_EnableSD()) fr = f_read(&c->file, c->out, sizeof c->out, &got);
+    PM_PICO_EnablePSRAM();
+    if (fr != FR_OK) { reply_fr(c, fr); return; }
+    c->last_ms = sys_now();
+    if (got % 512) fw.bad = true;
+    for (UINT i = 0; i < got && !fw.bad; i += 512) pm_uf2_block(&fw, (const uint8_t *)c->out + i);
+    if (got == sizeof c->out && !fw.bad) return;
+    if (!pm_uf2_ok(&fw)) { reply_error(c, "400 Bad Request", "", "This is not a complete PicoMEM 2 firmware. Nothing was changed"); return; }
+    fw_go = true;
+    fw_go_ms = sys_now();
+    reply_error(c, "200 OK", "", "Done");
 }
 
 // Folders and files with a fixed name in the firmware
@@ -477,7 +537,7 @@ static void start_response(web_conn_t *c)
     if (c->is_post && !c->our_page) { reply_error(c, "403 Forbidden", "", "Use the PicoMEM page"); return; }
     if (strcmp(c->path, "/") != 0) { reply_error(c, "404 Not Found", "", "Not found"); return; }
     char op = q && q[0] && q[1] == '=' ? q[0] : 0;
-    if (c->is_post && op != 'u' && op != 'm' && op != 'a' && op != 'b' && op != 'x' && op != 'r' && op != 's') { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
+    if (c->is_post && op != 'u' && op != 'm' && op != 'a' && op != 'b' && op != 'x' && op != 'r' && op != 's' && op != 'w') { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
     if (op == 'f' || op == 'd' || c->is_post) {
         char *amp = strchr(q, '&');
         if (amp) *amp = 0;
@@ -498,6 +558,7 @@ static void start_response(web_conn_t *c)
     make_full(c);
     if (c->is_post && (op == 'a' || op == 'b')) { change_floppy(c, op == 'b'); return; }
     if (c->is_post && op == 's') { change_sound(c); return; }
+    if (c->is_post && op == 'w') { start_check(c); return; }
     if (c->is_post) {
         const char *name = strrchr(c->path, '/') + 1;
         if (!name[0] || web_name_hidden(name) || (op == 'r' && web_name_hidden(new_name + 1))) { reply_error(c, "400 Bad Request", "", "This name can't be used"); return; }
@@ -765,6 +826,7 @@ bool web_server_start(const char *password)
 void web_server_poll(void)
 {
     static int turn;
+    if (fw_go && expired(fw_go_ms, 1500)) pm_update_restart(fw.crc);   // The answer is sent
     for (int i = 0; i < WEB_CONNS; i++) {    // One connection per poll, the next one in use
         turn = (turn + 1) % WEB_CONNS;
         if (conns[turn].state != ST_FREE) break;
@@ -779,6 +841,7 @@ void web_server_poll(void)
     if (c->state == ST_HEADERS) return;
     if (c->state == ST_START) { start_response(c); return; }
     if (c->state == ST_UPLOAD) { do_upload(c); return; }
+    if (c->state == ST_CHECK) { do_check(c); return; }
 
     if (c->out_pos == c->out_len) {
         if (c->state == ST_FLUSH) {

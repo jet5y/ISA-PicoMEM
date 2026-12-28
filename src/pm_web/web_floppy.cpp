@@ -50,7 +50,7 @@ web_floppy_res_t web_floppy_set(uint8_t d, const char *path)
     static char full[96];
     if (d > 1) return WF_NAME;
     if (d == 0 && INT13_CDFDD_Active()) return WF_BUSY;    // Drive A: is the CD-ROM boot image
-    if (!strcmp(path, "/")) { eject(d); pm_disk_update_fdd_nb(); return WF_OK; }
+    if (!strcmp(path, "/")) { eject(d); pm_disk_update_fdd_nb(); return pm_SaveFloppyConfig() ? WF_OK : WF_NOT_SAVED; }
 
     // "/FLOPPY/" + folder with its last '/' (FDDPath) + name without extension (FDD.name)
     if (strncasecmp(path, "/FLOPPY/", 8) != 0) return WF_NAME;
@@ -85,10 +85,11 @@ web_floppy_res_t web_floppy_set(uint8_t d, const char *path)
     PM_Config->FDDPath[d][dir] = 0;
     memcpy(PM_Config->FDD[d].name, name, n);
     PM_Config->FDD[d].name[n] = 0;
+    PM_Config->FDD[d].size = (uint16_t)(size / 1024);
     PM_Config->FDD_Attribute[d] = 0x80;           // PicoMEM image, on the SD
     pm_disk_update_fdd_nb();                      // Number of drives given by Int 13h, function 8
     g_fdd_media_changed[d] = swap ? 2 : 1;
-    return WF_OK;
+    return pm_SaveFloppyConfig() ? WF_OK : WF_NOT_SAVED;   // Kept after a restart, as with the keyboard
 }
 
 void web_floppy_name(uint8_t d, char *text, size_t size)

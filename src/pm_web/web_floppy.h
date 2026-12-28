@@ -7,10 +7,10 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-typedef enum { WF_OK = 0, WF_NOT_FOUND, WF_NAME, WF_SIZE, WF_OTHER_DRIVE, WF_BUSY, WF_SD } web_floppy_res_t;
+typedef enum { WF_OK = 0, WF_NOT_FOUND, WF_NAME, WF_SIZE, WF_OTHER_DRIVE, WF_BUSY, WF_SD, WF_NOT_SAVED } web_floppy_res_t;
 
 // path : Full path of the image, like "/FLOPPY/GAMES/DISK1.IMG", "/" to eject. The SD must be enabled.
-// Like Ctrl+Shift+F2, the change is not saved in the configuration.
+// Like Ctrl+Shift+F2, the change is saved in the configuration (WF_NOT_SAVED : only for this session)
 web_floppy_res_t web_floppy_set(uint8_t drive, const char *path);
 void web_floppy_name(uint8_t drive, char *text, size_t size);   // Text for the user
 

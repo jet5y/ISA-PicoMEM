@@ -21,6 +21,7 @@ uint8_t ListImages(uint8_t dtype,uint8_t *ImageNb, FSizeName_t *DiskListPrt);
 
 uint8_t NewHDDImage();
 uint8_t pm_LoadConfig();  // Load the config file, return false if failed
+bool pm_SaveFloppyConfig(); // Save only the images of the floppy drives
 uint8_t pm_SaveConfig();  // Save the config file, return an error if failed
 void    pm_DumpConfig(const char *tag);   // Human-readable dump to UART
 void ls(const char *dir);

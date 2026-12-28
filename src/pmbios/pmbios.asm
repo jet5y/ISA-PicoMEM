@@ -699,7 +699,7 @@ Not640kRAM:
 	MOV word ES:[BIOSVAR_MEMORY],AX	; 640Kb if 640 or more, or Memory size
 NotUpdateBIOSRAMSize:
 
-; Keyboard IRQ no more installed in the BIOS
+; Keyboard IRQ installed later, at the boot (PM_Int19h) : The BIOS is not ready here
 ;	CALL PM_InstallIRQ9         ; Install the KB HotKey interrupt
 
 ;Initialise all the other PicoMEM Devices
@@ -1072,6 +1072,7 @@ PM_InstallIRQ19:
 %endif
 
 	MOV byte CS:[Int19h_Counter],0
+	MOV word CS:[OldInt9h+2],0		; Not installed : The BIOS POST has restored the Int9h vector
     MOV AX,19h
 	MOV DX,PM_Int19h
 	MOV BX,OldInt19h
@@ -1091,6 +1092,11 @@ PM_NotInstallBootStrap:
 
 ; ** Install the IRQ 9 Code (Keyboard redirection)
 PM_InstallIRQ9: ; Int9h is the Hardware IRQ 1
+
+; Never install it twice : If another driver (KEYB...) was installed after, it already calls us.
+; A second install would save its address, and the two would call each other forever
+    CMP word CS:[OldInt9h+2],0
+	JNE PM_InstallIRQ9_End
 
 ; Check it IRQ 1 is redirected to the PicoMEM
 	PUSH ES
@@ -1113,6 +1119,7 @@ PM_InstallIRQ9: ; Int9h is the Hardware IRQ 1
 
 PM_NotInstallIRQ9:
     POP ES
+PM_InstallIRQ9_End:
 	RET ; PM_InstallIRQ9 End
 
 ; ** Disable the Mouse (Must be enabled by the Mouse Driver) **
@@ -1991,6 +1998,9 @@ PM_Int19h_skipconfig:
 ;**********************************************************************
 	printstr_w STR_PMBoot
 	
+; HotKeys (Ctrl+Shift+F2...) always active, without PMINIT. Before DOS, so its keyboard driver calls us
+	CALL PM_InstallIRQ9
+
 ; Neutralize stale SOFTWARE-interrupt vectors from the previous session.
 ; A hot reboot keeps RAM: POST rebuilds only the vectors it owns, so INT
 ; 2Fh / INT 33h can still point into the OLD OS's (now reused) memory.
