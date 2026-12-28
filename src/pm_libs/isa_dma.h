@@ -101,7 +101,13 @@ __force_inline bool isa_dma_buffer_empty()
 }
 
 __force_inline extern void isa_dma_stop_write() {
+#if BOARD_PM20
+  // DRQ down only. Never jump : in the middle of a byte the address/data multiplexer would stay on the data
+  // (The card can't see the addresses any more) and the next bytes would be shifted.
+  pio_sm_exec(DMA_PIO, DMA_SM, pio_encode_set(pio_pins, 1));
+#else
     pio_sm_exec(DMA_PIO, DMA_SM, pio_encode_jmp(isa_dma_w_offset));
+#endif
 }
 
 // Get one byte from the DMA buffer

@@ -33,7 +33,7 @@ int64_t __time_critical_func(PIC_HandleEvent)(alarm_id_t id, void *user_data) {
     // printf("called event handler: %x %x, ret %d\n", event->handler, event->value, ret);
     // gpio_xor_mask(1u << PICO_DEFAULT_LED_PIN);
     if (!ret) {
-        event->alarm_id = 0;
+        if (event->alarm_id == id) event->alarm_id = 0;   // Not if a new alarm was started in the meantime
         return ret;
     }
     // A negative return value re-sets the alarm from the time when it initially triggered

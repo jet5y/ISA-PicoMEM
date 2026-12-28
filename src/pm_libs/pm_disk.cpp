@@ -1,3 +1,5 @@
+#include <malloc.h>
+#include <stdlib.h>
 /* Copyright (C) 2023 Freddy VETELE
 
 This program is free software; you can redistribute it and/or
@@ -372,6 +374,44 @@ void pm_disk_update_fdd_nb()
  PM_INFO("Total FDD : %d / %d\n",New_FloppyNB,PC_FloppyNB);  
 }
 
+// Create the cluster link map of a disk image. Without it, each move backward in the image reads the
+// FAT from the start of the file (More than 100ms with a big image)
+#define CLMT_MAX_SIZE 8192             // Entries (4 bytes) : 4095 fragments
+static DWORD *hdd_clmt_big[4];         // Table for the images with too many fragments
+
+static void hdd_fast_seek(uint8_t n, Bit32u *small_table)
+{
+  extern char __StackLimit, __bss_end__;
+  FIL *f=&HDDfile[n];
+
+  if (hdd_clmt_big[n]) { free(hdd_clmt_big[n]); hdd_clmt_big[n]=NULL; }
+  f->cltbl=(DWORD *)small_table;
+  f->cltbl[0]=IMG_CLMT_SIZE;
+  FRESULT fr=f_lseek(f, CREATE_LINKMAP);
+  uint32_t need=f->cltbl[0];           // Size needed, returned by FatFs
+  if (fr==FR_NOT_ENOUGH_CORE && need<=CLMT_MAX_SIZE)
+   {
+    // malloc does stop the Pico if there is not enough RAM
+    struct mallinfo mi=mallinfo();
+    uint32_t avail=(uint32_t)(&__StackLimit-&__bss_end__)-mi.arena;
+    if (avail>need*4+32768) hdd_clmt_big[n]=(DWORD *)malloc(need*4);
+    if (hdd_clmt_big[n])
+     {
+      f->cltbl=hdd_clmt_big[n];
+      f->cltbl[0]=need;
+      fr=f_lseek(f, CREATE_LINKMAP);
+     }
+   }
+  if (fr!=FR_OK)
+   {
+    // The table is incomplete and not terminated : FatFs must not use it, or the
+    // end of the image is read/written at a wrong place of the SD (corruption)
+    f->cltbl=NULL;
+    if (hdd_clmt_big[n]) { free(hdd_clmt_big[n]); hdd_clmt_big[n]=NULL; }
+    PM_INFO("File too fragmented for the cluster link map table. Falling back to slow seek\n");
+   }
+}
+
 // * Mount disks for Int13h
 // * All the Files must be closed before ( HDDfile[] )
 uint8_t pm_mounthddimage(char *diskfilename, uint8_t hddnumber)
@@ -440,15 +480,7 @@ uint8_t pm_mounthddimage(char *diskfilename, uint8_t hddnumber)
 
 // Create the Table for image fast Seek
 
-  HDDfile[hddnumber-1].cltbl=imageDiskList[hddnumber+1]->clmt;
-  imageDiskList[hddnumber+1]->clmt[0]=IMG_CLMT_SIZE;
-  if (f_lseek(&HDDfile[hddnumber-1], CREATE_LINKMAP) != FR_OK) {
-            // Size of clmt is too small for the file - it is too fragmented
-            // The table is incomplete and not terminated : FatFs must not use it, or the
-            // end of the image is read/written at a wrong place of the SD (corruption)
-            HDDfile[hddnumber-1].cltbl=NULL;
-            PM_INFO("File too fragmented for the cluster link map table. Falling back to slow seek\n");
-       }
+  hdd_fast_seek(hddnumber-1,imageDiskList[hddnumber+1]->clmt);
 
 // Now set the disk Geometry
   if (vhd) { 

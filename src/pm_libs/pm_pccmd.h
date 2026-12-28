@@ -111,9 +111,9 @@ __force_inline bool PC_Wait_CMD_End_Disk()
     {
      //PM_ERROR("PC_MemCopyW_512b: Timeout 20ms (%x)\n",PCCR_PCSTATE);
      PM_ERROR("PC_MemCopyW_512b: Timeout 20ms\n");
-     if (!PC_Wait_CMD_End_Timeout(100000)) {
+     if (!PC_Wait_CMD_End_Timeout(2000000)) {   // The PC can be in a long interrupt : giving up loses the sector
        //PM_ERROR("PC_MemCopyW_512b: Timeout 100ms (%x)\n",PCCR_PCSTATE);
-       PM_ERROR("PC_MemCopyW_512b: Timeout 100ms\n");
+       PM_ERROR("PC_MemCopyW_512b: Timeout 2s\n");
        return false;
       }
     }

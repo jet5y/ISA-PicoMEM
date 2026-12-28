@@ -1245,13 +1245,13 @@ void sbdsp_test_cmd(uint8_t &l,uint8_t &h)
       sbt.active=false;
       memset((void *)&sbt,0,sizeof sbt);
       sbt.mute=h&1;
-      sbt.i2s_start=audio_underruns;
+      sbt.i2s_start=audio_gaps_total;
       __dmb();
       sbt.active=true;
       l=0;
       break;
     case 2:                             // Stop
-      if (sbt.active) sbt.v[SBT_I2S]=audio_underruns-sbt.i2s_start;
+      if (sbt.active) sbt.v[SBT_I2S]=audio_gaps_total-sbt.i2s_start;
       sbt.active=false;
       sbt.mute=false;
       for (int i=0;i<SBT_WORDS;i++) v[i]=sbt.v[i]>65535 ? 65535 : sbt.v[i];

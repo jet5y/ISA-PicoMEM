@@ -28,6 +28,9 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "pm_defines.h"
 #include "isa_dma.h"
 #include "pm_pccmd.h"
+#if USE_GUS
+#include "dev_audiomix.h"
+#endif
 
 #define PCC_API_END          0
 #define PCC_API_WAITCMDEND   1
@@ -40,6 +43,17 @@ uint32_t PCC_API_STATUS;      // What the API is waiting for ? (To track crash)
 uint32_t PCC_CMD_IP;          // Command In Progress
 
 // Send a command to the PC, need to check that the PC is ready to receive a command first
+// Called in all the loops waiting for the PC. The sound must go on : an interrupt of the PC can wait for the
+// Ultrasound (Doom waits for the end of a volume ramp) before the PC continues the command -> Deadlock
+#if USE_GUS
+static inline void pcc_idle(void)
+{
+  if ((dev_audiomix.dev_active & AD_GUS) && __get_current_exception()==0) pm_audio_domix(false);  // Does nothing if already mixing
+}
+#else
+static inline void pcc_idle(void) {}
+#endif
+
 bool Send_PC_CMD(uint8_t CommandNB)    // Send a Command, don't touch parameters and wait for its start
 {
 //  PM_INFO("Send_PC_CMD: Sending Command %d, Current State %d\n",CommandNB,PCCR_PCSTATE);
@@ -52,12 +66,12 @@ bool Send_PC_CMD(uint8_t CommandNB)    // Send a Command, don't touch parameters
         {
           PCCR_PMSTATE=PCC_PMS_CMDACK;  // Ask to leave the Command End State
           PCC_API_STATUS=PCC_API_WAITENDACK;
-          do {} while (PCCR_PCSTATE!=PCC_PCS_WAITCMD&&(PCCR_PCSTATE!=PCC_PCS_RESET)); // Wait for the PCC_PCS_WAITCMD State
+          do { pcc_idle(); } while (PCCR_PCSTATE!=PCC_PCS_WAITCMD&&(PCCR_PCSTATE!=PCC_PCS_RESET)); // Wait for the PCC_PCS_WAITCMD State
         }
    if (PCCR_PCSTATE!=PCC_PCS_WAITCMD) {
        // PM_INFO("Send_PC_CMD: PC not waiting for a command, current state %d\n",PCCR_PCSTATE);
         PCC_API_STATUS=PCC_API_WAITWAITCMD;
-        do {} while (PCCR_PCSTATE!=PCC_PCS_WAITCMD&&(PCCR_PCSTATE!=PCC_PCS_RESET)); // Wait for the PCC_PCS_WAITCMD State
+        do { pcc_idle(); } while (PCCR_PCSTATE!=PCC_PCS_WAITCMD&&(PCCR_PCSTATE!=PCC_PCS_RESET)); // Wait for the PCC_PCS_WAITCMD State
         }
    if (PCCR_PCSTATE==PCC_PCS_RESET) return false; // Can't send a command if the PC is in Reset State
 
@@ -65,7 +79,7 @@ bool Send_PC_CMD(uint8_t CommandNB)    // Send a Command, don't touch parameters
    PCCR_PMSTATE=PCC_PMS_CMDSENT;   // Inform the PC that a command is sent
    // Wait the Start of the command (PC no more in Wait CMD State)
    PCC_API_STATUS=PCC_API_WAITCMDSTART;
-   do {} while ((PCCR_PCSTATE==PCC_PCS_WAITCMD)&&(PCCR_PCSTATE!=PCC_PCS_RESET));
+   do { pcc_idle(); } while ((PCCR_PCSTATE==PCC_PCS_WAITCMD)&&(PCCR_PCSTATE!=PCC_PCS_RESET));
    if (PCCR_PCSTATE==PCC_PCS_RESET) return false; // Can't send a command if the PC is in Reset State
    return true;
 }
@@ -77,7 +91,7 @@ bool PC_Wait_CMD_End()
   //PM_INFO("PC_Wait_CMD_End: Waiting for the end of the command, current state %d\n",PCCR_PCSTATE);
   if (PCCR_PCSTATE!=PCC_PCS_WAITCMD) 
    {
-    do {} while ((PCCR_PCSTATE!=PCC_PCS_CMDEND)&&(PCCR_PCSTATE!=PCC_PCS_WAITCMD)&&PCC_PCS_WAITCMD&&(PCCR_PCSTATE!=PCC_PCS_RESET));
+    do { pcc_idle(); } while ((PCCR_PCSTATE!=PCC_PCS_CMDEND)&&(PCCR_PCSTATE!=PCC_PCS_WAITCMD)&&PCC_PCS_WAITCMD&&(PCCR_PCSTATE!=PCC_PCS_RESET));
     if (PCCR_PCSTATE==PCC_PCS_RESET)  { PCC_API_STATUS=PCC_API_END; return false; } // Reset Status, no more command can be sent
    }
   return true;
@@ -94,7 +108,7 @@ bool PC_Wait_CMD_End_Timeout(uint32_t delay)
 
   PCC_API_STATUS=PCC_API_WAITCMDEND;
   initial_time=time_us_64();
-  do {
+  do { pcc_idle();
       if ((time_us_64()-initial_time)>delay) {
           PM_ERROR("PC_Wait_CMD_End_Timeout: timed out after %u us pcs=%02X pms=%02X cmd=%02X src=%d\n",
                    (unsigned)delay, PCCR_PCSTATE, PCCR_PMSTATE, PCCR_CMD, BV_PCCMD_SOURCE);
@@ -122,7 +136,7 @@ bool PC_Wait_End_Timeout(uint32_t delay)
     case PCC_PCS_INPROGRESS:
          PCC_API_STATUS=PCC_API_WAITCMDEND;
          initial_time=time_us_64();
-         do {
+         do { pcc_idle();
              if ((time_us_64()-initial_time)>delay) return false;
             } while (PCCR_PCSTATE==PCC_PCS_INPROGRESS); // Wait for the end of the "End" Command
          if (PCCR_PCSTATE==PCC_PCS_NOTREADY) return true;
@@ -149,7 +163,7 @@ bool PC_End()
     {
       uint64_t initial_time;
       initial_time=time_us_64();
-      do { // Wait for the PC Commands to start with Timeout (Otherwise, can't send the End command)
+      do { pcc_idle(); // Wait for the PC Commands to start with Timeout (Otherwise, can't send the End command)
            if ((time_us_64()-initial_time)>2000) 
              {
               PM_ERROR("PC_End: Timeout waiting for the PC to start a command");

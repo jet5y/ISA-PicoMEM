@@ -48,6 +48,7 @@ typedef struct pma_status
 pma_status_t PM_Audio;
 
 volatile uint32_t audio_underruns = 0;   /* incremented in I2S DMA ISR     */
+volatile uint32_t audio_gaps_total = 0;  /* same, never cleared           */
 static uint64_t audio_diag_next = 0;
 
 volatile uint16_t dev_audiomix_master_gain = 256;   /* Q8: 256 = unity */

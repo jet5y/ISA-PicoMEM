@@ -35,6 +35,7 @@ typedef struct pm_audio
 
 extern volatile pm_audio_t pm_audio;
 extern volatile uint32_t audio_underruns;
+extern volatile uint32_t audio_gaps_total;      // Same, never cleared
 
 extern bool pm_audio_init(uint32_t sample_freq);
 extern bool pm_audio_stop();
@@ -60,6 +61,7 @@ if ((pm_buffers_ready)!=0)
     if (pm_audio.playing_buffer>=pm_audio.poolend) pm_audio.playing_buffer=pm_audio.bufferpool;
     return pm_audio.playing_buffer;
    }
+audio_gaps_total++;
 audio_underruns++;     /* I2S DMA starved: no filled buffer ready           */
 return pm_audio.poolend;  // poolend contains an empty buffer
 }

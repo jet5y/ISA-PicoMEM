@@ -808,6 +808,10 @@ static void GUSReset(void) {
         myGUS.ActiveMask=0xffffffffU >> (32-myGUS.ActiveChannels);
         myGUS.basefreq = myGUS.fixed_44k_output ? 44100 : sample_rates[myGUS.ActiveChannels - 1];
 
+        myGUS.sample_step  = (myGUS.basefreq * 65536ul) / PM_AUDIO_FREQUENCY; // Also when the program does not set the number of channels
+        myGUS.increment    = 0;
+        myGUS.readsample   = true;
+
         myGUS.gCurChannel = 0;
         curchan = guschan[myGUS.gCurChannel];
 
@@ -996,6 +1000,7 @@ __force_inline static uint16_t ExecuteReadRegister(void) {
         if (curchan) return curchan->ReadRampCtrl() << 8;
         else return 0x0300;
     case 0x8f: // General channel IRQ status register
+        critical_section_enter_blocking(&gus_crit);     // Core 0 changes the same flags : an end of DMA could be lost
         tmpreg=myGUS.IRQChan|0x20;
         uint32_t mask;
         mask=1u << myGUS.IRQChan;
@@ -1004,6 +1009,7 @@ __force_inline static uint16_t ExecuteReadRegister(void) {
         myGUS.RampIRQ&=~mask;
         myGUS.WaveIRQ&=~mask;
         myGUS.IRQStatus&=0x9f;
+        critical_section_exit(&gus_crit);
         // mega hack
         // PIC_DeActivateIRQ();
         CheckVoiceIrq();
@@ -1460,9 +1466,20 @@ uint32_t __not_in_flash_func(GUS_DMA_EventHandler)(Bitu val) {
 //    DMA_Start_Write(&dma_config);
     return 0;
 }
-static PIC_TimerEvent GUS_DMA_Event = {
-    .handler = GUS_DMA_EventHandler
-};
+
+// Next DMA request. No PIC_AddEvent : it saves the alarm number after the alarm is started, if the alarm fires on
+// the other core before that it is ignored, and the transfer stops for ever.
+static volatile uint32_t gus_dma_gen = 0;             // Incremented at each transfer start
+static int64_t __not_in_flash_func(GUS_DMA_Alarm)(alarm_id_t id, void *gen) {
+    (void)id;
+    if ((uint32_t)gen == gus_dma_gen) GUS_DMA_EventHandler(0);
+    return 0;
+}
+static __force_inline void GUS_DMA_Plan(uint32_t us) {
+    if (alarm_pool_add_alarm_in_us(alarm_pool, us, GUS_DMA_Alarm, (void *)gus_dma_gen, true) < 0) {
+        GUS_DMA_EventHandler(0);                      // No more alarm : Ask now
+    }
+}
 
 void __not_in_flash_func(GUS_DMA_isr()) {
     const bool requested = myGUS.dmaWaiting;   // false : One more byte sent by the PC (Demand mode DMA)
@@ -1518,7 +1535,7 @@ void __not_in_flash_func(GUS_DMA_isr()) {
     } else {
         ++myGUS.dmaAddr;
         /* keep going */
-        if (requested) PIC_AddEvent(&GUS_DMA_Event, myGUS.dmaInterval, 0);   // Otherwise already planned
+        if (requested) GUS_DMA_Plan(myGUS.dmaInterval);      // Otherwise already planned
     }
 }
 
@@ -1536,12 +1553,9 @@ __force_inline void GUS_StopDMA() {
 #ifdef POLLING_DMA
     next_event = 0;
 #endif
-    if (myGUS.dmaWaiting) {
-        // Reset the PIO
-        //DMA_Cancel_Write(&dma_config);
-        isa_dma_stop_write();
-        myGUS.dmaWaiting = false;
-    }
+    // Always : A request can still be up after the last byte, it would take the first byte of the next transfer
+    if (isa_dma_isr_active(GUS_DMA_isr)) isa_dma_stop_write();
+    myGUS.dmaWaiting = false;
 }
 
 
@@ -1596,7 +1610,8 @@ __force_inline void GUS_StartDMA() {
 
 #ifndef POLLING_DMA
     isa_dma_set_isr(GUS_DMA_isr_pt);   // PicoMEM DMA ISR setup
-    PIC_AddEvent(&GUS_DMA_Event, myGUS.dmaInterval, 0);
+    gus_dma_gen = gus_dma_gen + 1;
+    GUS_DMA_Plan(myGUS.dmaInterval);
 #else
     next_event = time_us_32() + myGUS.dmaInterval;
 #endif
@@ -1622,10 +1637,13 @@ extern uint32_t __not_in_flash_func(PM_GUS_CallBack)(int16_t* play_buffer) {
          // the GUS master volume, which this fork dropped). Bigger divisor =
          // more mixing headroom (quieter, cleaner). Tune GUS_OUT_DIV by ear.
 #ifndef GUS_OUT_DIV
-#define GUS_OUT_DIV 8000
+#define GUS_OUT_DIV 8192      // One voice at full volume is the full range, clamped after
 #endif
-         play_buffer[0] = clamp16((int32_t)(accum[0]/GUS_OUT_DIV));
-         play_buffer[1] = clamp16((int32_t)(accum[1]/GUS_OUT_DIV));
+         {
+           int64_t l=accum[0]/GUS_OUT_DIV, r=accum[1]/GUS_OUT_DIV;
+           play_buffer[0] = (int16_t)(l>32767 ? 32767 : l<-32768 ? -32768 : l);
+           play_buffer[1] = (int16_t)(r>32767 ? 32767 : r<-32768 ? -32768 : r);
+         }
         CheckVoiceIrq();
         return 1;
     }
@@ -1952,40 +1970,48 @@ void GUS_Shutdown() {
 }
 
 #if 1
-// return an audio buffer by rendering GUS samples
-void gus_updatebuffer(int16_t* buff,uint32_t samples)
-{
-  int32_t  res32u;
-  uint16_t prev_increment;
-  res32u=myGUS.prev_sample32;
 
- // PM_INFO("gus_updatebuffer\n");
+static __force_inline int16_t gus_sat16(int32_t v) { return (int16_t)(v>32767 ? 32767 : v<-32768 ? -32768 : v); }
+
+// A transfer without any new byte for 5 ms : ask for the byte again. No effect if the PC is just not ready
+// (DMA channel masked), as DRQ is already up.
+static void GUS_DMA_Check(uint32_t now)
+{
+  static uint32_t addr=0, gen=0, since=0;
+  if (!GUS_DMA_Active || myGUS.dmaAddr!=addr || gus_dma_gen!=gen) { addr=myGUS.dmaAddr; gen=gus_dma_gen; since=now; return; }
+  if (now-since<5000) return;
+  since=now;
+  critical_section_enter_blocking(&gus_crit);
+  if (GUS_DMA_Active) GUS_DMA_EventHandler(0);
+  critical_section_exit(&gus_crit);
+}
+
+// return an audio buffer by rendering GUS samples (Line between two samples, to go to the PicoMEM audio rate)
+void __not_in_flash_func(gus_updatebuffer)(int16_t* buff,uint32_t samples)
+{
+  static int16_t p[2]={0,0}, c[2]={0,0};     // Previous and current GUS sample
+
+  GUS_DMA_Check(time_us_32());
+
   for (uint32_t sn=0;sn<samples*2;sn+=2)  // Stereo, so 2x more data than "samples"
       {
-       // PM_INFO("s%d ",sn);
-       DebugCntr++;
-       if (myGUS.readsample) 
-             if (!PM_GUS_CallBack((int16_t*) &res32u))
+       if (myGUS.readsample)
+         {
+           p[0]=c[0]; p[1]=c[1];
+           if (!PM_GUS_CallBack(c))
               {
-                 myGUS.prev_sample32=0;  // If the FIFO is empty, return silence
-                return;
+                 p[0]=p[1]=c[0]=c[1]=0;   // GUS stopped : silence
+                 return;
               }
-  /*      if (DebugCntr>1000)
-           {
-             DebugCntr=0;
-             PM_INFO("res32u=%d\n",res32u);
-           } */
-        //PM_INFO(".");
-        prev_increment=myGUS.increment;
-        myGUS.increment+=myGUS.sample_step;    // Adjust the DMA buffer to the Output frequency 
+         }
+        const int32_t f=myGUS.increment>>1;
+        const uint16_t prev_increment=myGUS.increment;
+        myGUS.increment+=myGUS.sample_step;    // Adjust the DMA buffer to the Output frequency
         myGUS.readsample = (myGUS.increment<=prev_increment) ? true : false;
 
-        buff[sn]   += (int16_t) res32u;
-        buff[sn+1] += (int16_t) (res32u>>16);
+        buff[sn]   = gus_sat16(buff[sn]   + p[0] + (((c[0]-p[0])*f)>>15));
+        buff[sn+1] = gus_sat16(buff[sn+1] + p[1] + (((c[1]-p[1])*f)>>15));
       }
-
-      myGUS.prev_sample32=res32u;  // Save the last Sample for the next time
- // PM_INFO("gus_updatebuffer End\n");
 }
 #else
 

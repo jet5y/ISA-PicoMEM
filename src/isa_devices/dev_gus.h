@@ -12,13 +12,17 @@ extern dev_gus_t dev_gus;
 
 __force_inline void dev_gus_enable_mix() {
   //printf("G On");
+#if USE_SPI_PSRAM   // Only if the GUS RAM and the SD share the SPI. Else the PC timer (music, effects) stops during the disk access
   BV_Int13hCLI=BV_SPIPSRAM|1;                   // Block interrupt during Int13h
+#endif
   dev_audiomix.dev_active = dev_audiomix.dev_active | AD_GUS;
 }
 
 __force_inline void dev_gus_disable_mix() {
   //printf("G Off");
+#if USE_SPI_PSRAM
   BV_Int13hCLI=BV_SPIPSRAM|0;                   // Block interrupt during Int13h
+#endif
   dev_audiomix.dev_active = dev_audiomix.dev_active & ~AD_GUS;
 }
 
