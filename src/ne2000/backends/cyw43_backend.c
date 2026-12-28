@@ -109,6 +109,12 @@ void PM_Wifi_GetStatus(void)
     }
 }
 
+// After a loss of signal, cyw43_wifi_link_status() can stay to "Joined" for ever : only the link event tells it
+bool PM_Wifi_Connected(void)
+{
+    return link_up && cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) > 0;
+}
+
 void PM_RetryWifi(void)
 {
     const char *key = wifi_key[0] ? wifi_key : PM_Wifi.WIFI_KEY;

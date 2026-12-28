@@ -319,6 +319,8 @@ uint8_t PM_OLED_Type=1;     // OLED Screen Type
 
 
 // Delay values during the command
+#define WIFI_RETRY 15 // Delay in seconds without connection before to connect again
+#define WIFI_RETRY_AUDIO 120 // The same with sound, after 3 retries
 #define WIFI_DELAY 10 // Delay in us between 2 Wifi get status call (10s)
 
 uint64_t pm_cmd_100msdelay;
@@ -3691,32 +3693,41 @@ if (absolute_time_diff_us(get_absolute_time(), pm_cmd_100msdelay) < 0)
         }
 #endif
       }
-       else
-      {  // 1s based actions when Audio is Off
+
 #if PM_WIFI
-      if (wifi_delay_counter++==WIFI_DELAY) {  // Check Wifi connection Status / reconnect every 10s
-          if (BV_WifiInit==INIT_DONE) {
+      if (BV_WifiInit==INIT_DONE) {
+          // Reconnect also when the audio is On, but only if it was connected before, and not often :
+          // a retry can disturb the sound, and the network can be out of reach
+          static uint8_t wifi_down, wifi_retries;
+          static bool wifi_was_up;
+          if (PM_Wifi_Connected()) { wifi_down=0; wifi_retries=0; wifi_was_up=true; }
+          else if (dev_audiomix.dev_active && !wifi_was_up) {}
+          else if (++wifi_down>=((dev_audiomix.dev_active && wifi_retries>=3) ? WIFI_RETRY_AUDIO : WIFI_RETRY)) {
+               wifi_down=0;
+               if (wifi_retries<3) wifi_retries++;
+               PM_INFO("[WIFI] Not connected, retry\n");
+               if (dev_audiomix.enabled)
+#if BOARD_WM10||BOARD_WM20||BOARD_PM15
+                  pm_audio_domix(true);    // Insert Audio Mix during the wait time
+#else
+                  pm_audio_domix(false);   // Insert Audio Mix during the wait time
+#endif
+               PM_RetryWifi();
+              }
+          if (!dev_audiomix.dev_active && ++wifi_delay_counter>=WIFI_DELAY) {  // Signal level : slow, only without sound
                PM_INFO("[WIFI] Get Status\n");
                PM_Wifi_GetStatus();
-               if (PM_Wifi.Status<=0)
-                 {
-                   if (dev_audiomix.enabled) 
-#if BOARD_WM10||BOARD_WM20||BOARD_PM15
-			               	pm_audio_domix(true);   // Insert Audio Mix during the wait time
-#else
-				              pm_audio_domix(false);   // Insert Audio Mix during the wait time
-#endif 
-                   PM_RetryWifi();   // Retry to connect if connection error/Failed
-                 }                  
                wifi_delay_counter=0;
               }
-            } 
+         }
 #endif
-      } 
 
       pm_cmd_1sdelay = make_timeout_time_us(1000000);    // Update the 1s delay value (1000000 is 1 second)
      }  // 1s delay end
 
+#if PM_WIFI && USE_NE2000
+    ne2000_irq_check();
+#endif
     pm_cmd_100msdelay = make_timeout_time_us(100000);  // Update the 100ms delay value (100000 is 100ms)
   } // 100ms delay end (For Display update)
 

@@ -26,6 +26,8 @@ extern void ne2000_asic_write(uint16_t offset, uint8_t value, void *p);
 extern uint8_t ne2000_reset_read(uint16_t offset, void *p);
 
 extern void ne2000_initiate_send();
+extern void ne2000_irq_check(void);     // Every 100ms : send again an interrupt lost by the PC
+extern bool PM_Wifi_Connected(void);
 
 #ifdef __cplusplus
 }

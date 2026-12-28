@@ -260,6 +260,32 @@ static void ne2000_lower_irq(ne2000_t *ne2000) {
   dbg_ne2k_irq_lower_count++;
 }
 
+// True if an enabled interrupt is waiting for the PC
+static bool ne2000_irq_pending(const ne2000_t *n) {
+  return (n->ISR.pkt_rx && n->IMR.rx_inte) || (n->ISR.pkt_tx && n->IMR.tx_inte) ||
+         (n->ISR.rx_err && n->IMR.rxerr_inte) || (n->ISR.tx_err && n->IMR.txerr_inte) ||
+         (n->ISR.overwrite && n->IMR.overw_inte) || (n->ISR.cnt_oflow && n->IMR.cofl_inte) ||
+         (n->ISR.rdma_done && n->IMR.rdma_inte);
+}
+
+// Called every 100ms by the Core 0 : the PC only sees the interrupt line when it rises. If one was lost, the driver
+// never reads its packets and the reception stops. Without any answer of the PC for 300ms, send it again.
+void ne2000_irq_check(void) {
+  static uint32_t last_ior;
+  static uint8_t count;
+  uint32_t ior = dbg_ne2k_ior_count;
+  if (!NE2000_Enabled || nic == NULL || nic->CR.stop || ior != last_ior || !ne2000_irq_pending(nic)) {
+    last_ior = ior;
+    count = 0;
+    return;
+  }
+  if (++count < 3) return;
+  count = 0;
+  ne2000_lower_irq(nic);
+  busy_wait_us(5);
+  if (ne2000_irq_pending(nic)) ne2000_raise_irq(nic);
+}
+
 //
 // reset - restore state to power-up, cancelling all i/o
 //
@@ -632,21 +658,19 @@ void ne2000_write(uint16_t address, uint8_t value, void *p) {
                         value |= 0x20; /* dma_cmd == 4 is a safe default */
                                        // value = 0x22; /* dma_cmd == 4 is a safe default */
                 }
-                // Check for s/w reset
-                if (value & 0x01) {
-                        ne2000->ISR.reset = 1;
-                        ne2000->CR.stop = 1;
-                } else
-                        ne2000->CR.stop = 0;
-
                 ne2000->CR.rdma_cmd = (value & 0x38) >> 3;
 
-                // If start command issued, the RST bit in the ISR
-                // must be cleared
-                if ((value & 0x02) && !ne2000->CR.start)
+                // DP8390 : STP stops it, STA starts it. With none of them (Page change only) it does not change :
+                // it must not receive packets before STA
+                if (value & 0x01) {
+                        ne2000->CR.stop = 1;
+                        ne2000->CR.start = 0;
+                        ne2000->ISR.reset = 1;
+                } else if (value & 0x02) {
                         ne2000->ISR.reset = 0;
-
-                ne2000->CR.start = ((value & 0x02) == 0x02);
+                        ne2000->CR.start = 1;
+                        ne2000->CR.stop = 0;
+                }
                 ne2000->CR.pgsel = (value & 0xc0) >> 6;
 
                 // Check for send-packet command
@@ -722,13 +746,14 @@ void ne2000_write(uint16_t address, uint8_t value, void *p) {
                         case 0x7:              // ISR
                                 value &= 0x7f; // clear RST bit - status-only bit
                                 // All other values are cleared iff the ISR bit is 1
-                                ne2000->ISR.pkt_rx &= ~((int)((value & 0x01) == 0x01));
-                                ne2000->ISR.pkt_tx &= ~((int)((value & 0x02) == 0x02));
-                                ne2000->ISR.rx_err &= ~((int)((value & 0x04) == 0x04));
-                                ne2000->ISR.tx_err &= ~((int)((value & 0x08) == 0x08));
-                                ne2000->ISR.overwrite &= ~((int)((value & 0x10) == 0x10));
-                                ne2000->ISR.cnt_oflow &= ~((int)((value & 0x20) == 0x20));
-                                ne2000->ISR.rdma_done &= ~((int)((value & 0x40) == 0x40));
+                                // Never write the others : the Core 0 can set one at the same time, and it would be lost
+                                if (value & 0x01) ne2000->ISR.pkt_rx = 0;
+                                if (value & 0x02) ne2000->ISR.pkt_tx = 0;
+                                if (value & 0x04) ne2000->ISR.rx_err = 0;
+                                if (value & 0x08) ne2000->ISR.tx_err = 0;
+                                if (value & 0x10) ne2000->ISR.overwrite = 0;
+                                if (value & 0x20) ne2000->ISR.cnt_oflow = 0;
+                                if (value & 0x40) ne2000->ISR.rdma_done = 0;
                                 value = ((ne2000->ISR.rdma_done << 6) | (ne2000->ISR.cnt_oflow << 5) |
                                          (ne2000->ISR.overwrite << 4) | (ne2000->ISR.tx_err << 3) | (ne2000->ISR.rx_err << 2) |
                                          (ne2000->ISR.pkt_tx << 1) | (ne2000->ISR.pkt_rx));
@@ -738,6 +763,8 @@ void ne2000_write(uint16_t address, uint8_t value, void *p) {
                                 if (value == 0) {
                                         dbg_ne2k_lower_from_isr++;
                                         ne2000_lower_irq(ne2000);
+                                        __dmb();
+                                        if (ne2000_irq_pending(ne2000)) ne2000_raise_irq(ne2000); // Packet received by the Core 0 in between
                                 }
                                 // DEV_pic_lower_irq(ne2000->base_irq);
                                 break;
@@ -836,6 +863,8 @@ void ne2000_write(uint16_t address, uint8_t value, void *p) {
                                 else {
                                         dbg_ne2k_lower_from_imr++;
                                         ne2000_lower_irq(ne2000);
+                                        __dmb();
+                                        if (ne2000_irq_pending(ne2000)) ne2000_raise_irq(ne2000);
                                 }
                                 break;
                         }
@@ -1100,7 +1129,9 @@ void ne2000_rx_frame(void *p, const void *buf, int io_len) {
                 ne2000->RSR.rx_mbit = 1;
         }
 
+        __dmb();                // Packet and curr_page before the flag
         ne2000->ISR.pkt_rx = 1;
+        __dmb();                // The Core 1 (PC) must see it before the interrupt
         dbg_ne2k_rx_deliver++;
 
         if (ne2000->IMR.rx_inte) {
@@ -1111,10 +1142,12 @@ void ne2000_rx_frame(void *p, const void *buf, int io_len) {
 void ne2000_tx_done(void *p) {
    ne2000_t *ne2000 = (ne2000_t *)p;
    ne2000->TSR.tx_ok = 1;                        
-   if (ne2000->IMR.tx_inte && !ne2000->ISR.pkt_tx) {                
-           ne2000_raise_irq(ne2000);                
-   }                
-   ne2000->ISR.pkt_tx = 1;
+   bool already = ne2000->ISR.pkt_tx;
+   ne2000->ISR.pkt_tx = 1;      // Before the interrupt : the PC can read it immediately
+   __dmb();
+   if (ne2000->IMR.tx_inte && !already) {
+           ne2000_raise_irq(ne2000);
+   }
 // ne2000->tx_timer_active = 0;
 }
 

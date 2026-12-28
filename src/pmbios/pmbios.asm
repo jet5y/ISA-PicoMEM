@@ -447,9 +447,7 @@ POST_WaitCOMLoop:
 ; 2) If in Init mode (Status Port), wait for the end
 
 POST_WaitInitLoop:
-    CALL PM_ReadStatus
-    CMP AL,STAT_INIT
-	JE POST_WaitInitLoop	; If the Init never finish, the PC is crashed !!
+	CALL PM_WaitInit
 
 POST_InitCompleted:   ; Init completed or Stuck (Need RESET)
 
@@ -1061,6 +1059,62 @@ IRQ_Test_End:
 	OUT 20h,AL
 	POP AX
 	IRET
+
+; Wait for the end of the PicoMEM initialisation
+; - No valid status (FFh : The PicoMEM does not answer yet) : Wait 5s maximum
+; - Init in progress : Wait, and display a message after 20s with the state of PSRAM, SD, USB, Config and Wifi
+PM_WaitInit:
+	PUSH ES
+	MOV AX,40h
+	MOV ES,AX
+	MOV BX,ES:[6Ch]			; Start time (BIOS Timer, 18.2 per second)
+	MOV DX,16				; 1M status reads maximum if the timer is stopped
+	XOR CX,CX
+	XOR DI,DI				; 1 when the message is displayed
+.Loop:
+	CALL PM_ReadStatus
+	CMP AL,STAT_INIT
+	JE .InInit
+	CMP AL,STAT_LAST
+	JBE .End
+	MOV AX,ES:[6Ch]
+	SUB AX,BX
+	CMP AX,91
+	JAE .End
+	LOOP .Loop
+	DEC DX
+	JNZ .Loop
+.End:
+	POP ES
+	RET
+.InInit:
+	OR DI,DI
+	JNZ .Loop
+	MOV AX,ES:[6Ch]
+	SUB AX,BX
+	CMP AX,364
+	JB .Loop
+	INC DI
+	PUSH BX
+	PUSH CX
+	PUSH DX
+	printstr_w STR_InitStuck
+	MOV DI,BV_PSRAMInit
+.Codes:
+	MOV AL,CS:[DI]
+	PUSH DI
+	MOV BX,7
+	CALL BIOS_PrintAL_Hex
+	printchar_w ' '
+	POP DI
+	INC DI
+	CMP DI,BV_WifiInit
+	JBE .Codes
+	POP DX
+	POP CX
+	POP BX
+	JMP .Loop				; DI is not 0
+STR_InitStuck DB 0x0D,0x0A,'PicoMEM start-up is stuck. TURN THE PC OFF AND ON. Code: ',0
 
 ; Install the Boot Strap IRQ and move the Old Boot Strap to Int 18h
 PM_InstallIRQ19:
