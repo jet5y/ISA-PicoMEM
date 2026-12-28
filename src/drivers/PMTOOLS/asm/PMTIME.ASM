@@ -21,6 +21,7 @@ WAIT_S  equ 25                  ; Time to wait for the Wifi and the answer
         cmp dx,0AA55h
         jne fail
         mov [port],ax
+        call newline
 
         call ticks
         mov [start],ax
@@ -124,6 +125,17 @@ fail:   push si
         mov ax,4C01h
         int 21h
 
+newline:                        ; If the previous program did not end its line
+        mov ah,0Fh
+        int 10h
+        mov ah,3
+        int 10h
+        cmp dl,0
+        je .end
+        mov dx,m_nl
+        call print
+.end:   ret
+
 print:  mov ah,9
         int 21h
         ret
@@ -198,6 +210,7 @@ pm_ready:
         pop ax
         ret
 
+m_nl    db 13,10,'$'
 m_name  db 'PMTIME: $'
 m_nopm  db 'PicoMEM not found.',13,10,'$'
 m_old   db 'This PicoMEM firmware can not give the time.',13,10,'$'

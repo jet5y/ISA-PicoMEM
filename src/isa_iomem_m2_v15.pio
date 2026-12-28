@@ -108,27 +108,25 @@ wait_dmaw:
 .wrap
 
 ; DMA PIO code with TC signal (PicoMEM 2.x)
+; DRQ is raised by isa_dma_start_write (pio_sm_exec), the code here only waits for the bytes.
+; In "Demand" DMA mode (Used by DOOM/DMX), the PC can send one more byte before it sees that DRQ is down :
+; This byte must be read as well, otherwise one byte of two is lost.
 .program isa_dma_w_tc
 .side_set 2 opt
     set pins, 1                           ; disable DRQ
+    mov x, !null                          ; X is full of 1, for the TC flag
 .wrap_target
-    out x, 32                             ; wait to trigger DMA operation
-    set pins, 0                           ; enable DRQ
     wait 0 gpio PIN_DMAW                  ; Detect the DMA Ack and IOW
     set pins, 1            side 0b10      ; disable DRQ and move to Ctrl + Data
-;    nop                    side 0b10 
-    jmp pin no_tc                         ; if TC high, transfer is over
-    jmp tc_flag                           ; if TC low, continue
+    jmp pin no_tc                         ; if TC high, transfer is not over
+    in x, 24               side 0b11      ; set TC flag. X is full of 1
+    jmp wait_dmaw_tc
 no_tc:
     in null, 24                           ; write 0 to TC flag, autopush
 wait_dmaw_tc:
     wait 1 gpio PIN_DMAW   side 0b10      ; wait for IOW deassert
     in pins, 8             side 0b11      ; Read the Data, move back to Ctrl + Address High
-;    set pins, 1                           ; disable DRQ  > Move back DREQ here generate Crash at DOOM/DMX Start
 .wrap
-tc_flag:
-    in x, 24               side 0b11      ; set TC flag. X is full of 1
-    jmp wait_dmaw_tc
 
 % c-sdk {
 

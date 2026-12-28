@@ -757,6 +757,75 @@ static void pm_reset_diag_log()
 }
 #endif
 
+#if USE_SBDSP && BOARD_PM20
+extern void sbdsp_test_cmd(uint8_t &l,uint8_t &h);
+extern int  sbdsp_test_text(char *t,int size);
+
+#include "sbdsp/sbdsp.h"
+#include "sbdsp/sb_test.h"
+extern sb_rec_t sbr;
+
+// SBREC.WAV and SBREC.TXT. 0: Ok 1: Write error 2: Nothing recorded
+static uint8_t pm_sbrec_save()
+{
+ static FIL f;
+ static char line[200];
+ UINT bw;
+ bool ok=true;
+
+ sbr.on=false;
+ __dmb();
+ if (!sbr.data) return 2;
+ uint32_t n=sbr.count, rate=sbdsp.sample_rate;
+ if (!PM_EnableSD()) { PM_PICO_EnablePSRAM(); return 1; }
+ if (f_open(&f,"0:/SBREC.WAV",FA_CREATE_ALWAYS|FA_WRITE)==FR_OK)
+  {
+   uint32_t h[11]={0x46464952u,36+n,0x45564157u,0x20746D66u,16,0x00010001u,rate,rate,0x00080001u,0x61746164u,n};
+   ok=(f_write(&f,h,44,&bw)==FR_OK) && (bw==44);
+   for (uint32_t i=0;ok && i<n;i+=4096)
+    {
+     UINT s=(n-i)<4096 ? n-i : 4096;
+     ok=(f_write(&f,sbr.data+i,s,&bw)==FR_OK) && (bw==s);
+     watchdog_update();
+    }
+   if (f_close(&f)!=FR_OK) ok=false;
+  } else ok=false;
+ if (ok && f_open(&f,"0:/SBREC.TXT",FA_CREATE_ALWAYS|FA_WRITE)==FR_OK)
+  {
+   UINT l=snprintf(line,sizeof line,"rate=%lu samples=%lu saved=%lu irqs=%lu late=%lu writes=%lu irq=%u pm_irq=%u hw_irqs=%02X extra=%lu old=%u\r\n",(unsigned long)rate,(unsigned long)sbr.total,
+                   (unsigned long)n,(unsigned long)sbr.irqs,(unsigned long)sbr.late,(unsigned long)sbr.ncmd,
+                   sbdsp.irq,BV_IRQ,BV_HWIRQ,(unsigned long)sbr.extra,(unsigned)sb_old_playback);
+   ok=(f_write(&f,line,l,&bw)==FR_OK) && (bw==l);
+   for (uint32_t i=0;ok && i<sbr.ncmd && i<SBR_CMDS;i++)
+    {
+     l=snprintf(line,sizeof line,"%lu us, sample %lu: %X=%02X\r\n",(unsigned long)sbr.cmd[i].us,(unsigned long)sbr.cmd[i].total,sbr.cmd[i].port,sbr.cmd[i].value);
+     ok=(f_write(&f,line,l,&bw)==FR_OK) && (bw==l);
+    }
+   if (f_close(&f)!=FR_OK) ok=false;
+  } else ok=false;
+ PM_PICO_EnablePSRAM();
+ if (ok) { free(sbr.data); sbr.data=NULL; }
+ return ok ? 0 : 1;
+}
+
+static bool pm_sbtest_log()
+{
+ static FIL flog;
+ static char line[1024];
+ bool ok=false;
+ UINT bw;
+
+ if (PM_EnableSD() && f_open(&flog,"0:/SBTEST.LOG",FA_OPEN_APPEND|FA_WRITE)==FR_OK)
+  {
+   UINT n=sbdsp_test_text(line,sizeof line);
+   ok=(f_write(&flog,line,n,&bw)==FR_OK) && (bw==n);
+   if (f_close(&flog)!=FR_OK) ok=false;
+  }
+ PM_PICO_EnablePSRAM();
+ return ok;
+}
+#endif
+
 void PM_ExecCMD()
 {
 //PM_INFO("CMD %X:%X %X",PM_Command,PM_CmdDataH,PM_CmdDataL);
@@ -1546,6 +1615,21 @@ void PM_ExecCMD()
        }
 #else
       PM_CmdDataL=0;
+#endif
+      PM_Status=STAT_READY;
+     }
+      break;
+
+   case CMD_SBTest	:   // CMD: 0xA3  Sound Blaster test
+     {
+#if USE_SBDSP && BOARD_PM20
+      uint8_t l=PM_CmdDataL, h=PM_CmdDataH;
+      if (l==5) l=pm_sbtest_log() ? 0 : 1;
+         else if (l==7) l=pm_sbrec_save();
+         else sbdsp_test_cmd(l,h);
+      PM_CmdDataL=l; PM_CmdDataH=h;
+#else
+      PM_CmdDataL=0xFF;
 #endif
       PM_Status=STAT_READY;
      }

@@ -30,6 +30,16 @@ uint32_t PM_DMA_SendTime;
 #include "audio_fifo8.h"
 
 #include "sbdsp.h"
+#include "sb_test.h"
+#include <stdlib.h>
+#include <unistd.h>
+extern "C" char __HeapLimit;
+
+static sb_test_t sbt;
+sb_rec_t sbr;
+static volatile uint32_t dma_extra=0;      // Bytes received without a request (Demand mode DMA)
+volatile bool sb_old_playback=false;
+#define SBT_ADD(x) do { if (sbt.active) sbt.v[x]=sbt.v[x]+1; } while (0)
 
 #define OUTPUT_SAMPLERATE   49716ul
 
@@ -228,12 +238,17 @@ static uint32_t __not_in_flash_func(DSP_DMA_EventHandler)(Bitu val) {
     // matching the real DSP's DMA request rate (one request per encoded byte,
     // not per decoded sample).
     if(sbdsp.adpcm_code_index==0) {
-        dma_inprogress=true;
 #if USE_HWDMA
-    sbdsp.dma_rx_index=0;
-    isa_dma_start_write();
+        sbdsp.dma_rx_index=0;
+        if (dma_extra) dma_extra=dma_extra-1;       // The PC already sent this byte, with the previous one
+        else {
+            if (dma_inprogress) { SBT_ADD(SBT_LATE); if (sbr.on) sbr.late=sbr.late+1; }   // The previous byte is not received yet
+            dma_inprogress=true;
+            isa_dma_start_write();
+        }
 #else
-    sbdsp.vdma_to_send++;      // Ask one more byte to transfer
+        dma_inprogress=true;
+        sbdsp.vdma_to_send++;      // Ask one more byte to transfer
 #endif
     }
  //    PM_INFO("X");
@@ -252,6 +267,8 @@ static uint32_t __not_in_flash_func(DSP_DMA_EventHandler)(Bitu val) {
     } else {
         if(sbdsp.autoinit) {
           //  sbdsp.vdma_flushdata = true; // Set the flush flag
+            if (sbr.on) sbr.irqs=sbr.irqs+1;
+            if (sbt.active) { sbt.v[SBT_IRQ]=sbt.v[SBT_IRQ]+1; sbt.irq_time=time_us_32(); sbt.irq_wait=true; }
 #if USE_HWDMA
             bus_irq_raise(IRQ_R_AUDIO,sbdsp.irq,true);
 #else
@@ -278,13 +295,25 @@ static uint32_t __not_in_flash_func(DSP_DMA_EventHandler)(Bitu val) {
 
 static void __not_in_flash_func(sbdsp_dma_isr)(void) {
     const uint32_t dma_data = isa_dma_complete_write();
+    if (sbr.on) sbr_byte(&sbr,(uint8_t) dma_data);
+    if (sbt.active) {
+        uint32_t w=time_us_32()-(uint32_t)PM_DMA_SendTime;
+        if (w>sbt.v[SBT_WAIT_US]) sbt.v[SBT_WAIT_US]=w;
+        if (afifo_level8(&sbdsp_fifo)==0) SBT_ADD(SBT_FULL);
+        sbt_byte(&sbt,(uint8_t) dma_data,(dma_data>>8)!=0);
+    }
     if (sbdsp.adpcm_codes_per_byte>1) sbdsp_adpcm_decode_byte((uint8_t) dma_data);
     else afifo_add_sample8(&sbdsp_fifo, (uint8_t) dma_data);
 //    sbdsp.dma_rx_index++;
 //    if (sbdsp.dma_rx_index++!=sbdsp.dma_rx_width) isa_dma_start_write();
       sbdsp.dma_rx_index=0;
       if (++sbdsp.dma_rx_index!=1) isa_dma_start_write();
-      else dma_inprogress=false;
+      else if (dma_inprogress) dma_inprogress=false;
+      else {                               // Not requested : Don't ask for the next one
+        dma_extra=dma_extra+1;
+        if (sbr.on) sbr.extra=sbr.extra+1;
+        SBT_ADD(SBT_EXTRA);
+      }
 }
 
 static uint32_t __not_in_flash_func(DSP_DAC_EventHandler)(Bitu val) {
@@ -328,7 +357,7 @@ static void sbdsp_default_rate(void) {
     sbdsp.time_constant = SB_DEFAULT_TIME_CONSTANT;
     sbdsp.dma_interval  = 256 - SB_DEFAULT_TIME_CONSTANT;
     sbdsp.sample_rate   = 1000000ul / sbdsp.dma_interval;
-    sbdsp.sample_step   = (uint32_t)(((uint64_t)sbdsp.sample_rate << 32) / PM_AUDIO_FREQUENCY);
+    sbdsp.sample_step   = (sbdsp.sample_rate * 65536ul) / PM_AUDIO_FREQUENCY;   // 16 bits, as with the 0x40 command
     sbdsp.increment     = 0;
     sbdsp.readsample    = true;
 }
@@ -795,6 +824,8 @@ static __force_inline void sbdsp_reset(uint8_t value) {
             sbdsp_dma_disable();
 #if USE_HWDMA
             isa_dma_stop_write();      // drop PIN_R_DMA_REQ + clear req_pending
+            dma_extra=0;
+            dma_inprogress=false;
             afifo_reset8(&sbdsp_fifo); // Reset the Audio FIFO
 #else
             sbdsp.mainloop_action=DSP_MLC_DMA_RESET;
@@ -877,6 +908,11 @@ uint8_t sbdsp_read(uint8_t address)
             return sbdsp.outbox;
       case DSP_READ_STATUS:   // 0x0E : Return bit7=1 if there is data to read from the DSP (Also acknowledge IRQ)    
             bus_irq_lower(IRQ_R_AUDIO,sbdsp.irq); // Acknowledge the IRQ
+            if (sbt.active && sbt.irq_wait) {
+                uint32_t w=time_us_32()-sbt.irq_time;
+                sbt.irq_wait=false;
+                if (w>sbt.v[SBT_ACK_US]) sbt.v[SBT_ACK_US]=w;
+            }
             DBG_OFF_IRQ_SB();
 //            PM_INFO("iAck");
         return sbdsp.dav_pc << 7 | DSP_UNUSED_STATUS_BITS_PULLED_HIGH;
@@ -908,6 +944,7 @@ uint8_t sbdsp_read(uint8_t address)
 // Return true if a value is really written
 bool sbdsp_write(uint8_t address, uint8_t value) 
 {
+    if (sbr.on && (address==DSP_WRITE || address==DSP_RESET)) sbr_cmd(&sbr,time_us_32(),address,value);
     switch(address) {
         case DSP_WRITE:         // 0x0C : Write command/Data to the DSP
             if(sbdsp.dav_dsp) PM_INFO("WARN - DAV_DSP OVERWRITE\n");
@@ -1129,7 +1166,7 @@ if (sbdsp.mainloop_action==DSP_MLC_SENDIRQ) {  // Perform the reset here, to not
 }
 
 // return an audio buffer by reading from the audio fifo
-void sbdsp_updatebuffer(int16_t* buff,uint32_t samples)
+static void sbdsp_updatebuffer_old(int16_t* buff,uint32_t samples)
 {
   int8_t   res8u;
   uint16_t prev_increment;
@@ -1162,5 +1199,104 @@ void sbdsp_updatebuffer(int16_t* buff,uint32_t samples)
     sbdsp.prev_sample8u=res8u;  // Save the last Sample for the next time
    }
 
+}
+
+// Mono 8 bit samples to the 49716 Hz stereo output : Line between two samples, then a one pole low pass
+// near half of the sample rate. Without this, the steps between the samples are heard as noise.
+// The sum with the music is limited : Going over 16 bits changes the sign and makes a loud noise.
+void __not_in_flash_func(sbdsp_updatebuffer)(int16_t* buff,uint32_t samples)
+{
+  static int32_t s0=0,s1=0,filter=0;
+  if (sb_old_playback) { sbdsp_updatebuffer_old(buff,samples); return; }
+  if (sbdsp.dma_stereo) return;
+
+  uint32_t w=((uint32_t)sbdsp.sample_step*201)>>6;          // Pi * rate / output rate, 16 bit fraction
+  int32_t  coef=(int32_t)(((uint64_t)w<<15)/(65536u+w));    // 15 bit fraction
+  for (uint32_t sn=0;sn<samples*2;sn+=2)
+    {
+      if (sbdsp.readsample)
+        {
+          int8_t b;
+          s0=s1;
+          if (afifo_take_sample8(&sbdsp_fifo,&b))
+            {
+              s1=(((int32_t)(uint8_t)b)-128)*64;            // -8192 to 8128
+              if (sbdsp_fifo.state==FIFO_STATE_STOPPED) SBT_ADD(SBT_EMPTY);
+            } else s1=0;                                    // Nothing to play : Go to the silence
+        }
+      int32_t v=s0+(((s1-s0)*(int32_t)(sbdsp.increment>>1))>>15);
+      uint16_t prev=sbdsp.increment;
+      sbdsp.increment+=sbdsp.sample_step;
+      sbdsp.readsample=(sbdsp.increment<=prev);
+      filter+=(((v*16)-filter)*(int64_t)coef)>>15;          // 4 more bits, no small steps left
+      int32_t o=sbt.mute ? 0 : (filter+8)>>4;
+      int32_t l=buff[sn]+o, r=buff[sn+1]+o;
+      buff[sn]  =(int16_t)(l>32767 ? 32767 : l<-32768 ? -32768 : l);
+      buff[sn+1]=(int16_t)(r>32767 ? 32767 : r<-32768 ? -32768 : r);
+    }
+}
+
+// Command from PMSBTEST.COM. From the main loop. Returns L and H
+void sbdsp_test_cmd(uint8_t &l,uint8_t &h)
+{
+  static uint32_t v[SBT_WORDS];
+  switch (l) {
+    case 1:                             // Start. H bit 0: No sound
+      sbt.active=false;
+      memset((void *)&sbt,0,sizeof sbt);
+      sbt.mute=h&1;
+      sbt.i2s_start=audio_underruns;
+      __dmb();
+      sbt.active=true;
+      l=0;
+      break;
+    case 2:                             // Stop
+      if (sbt.active) sbt.v[SBT_I2S]=audio_underruns-sbt.i2s_start;
+      sbt.active=false;
+      sbt.mute=false;
+      for (int i=0;i<SBT_WORDS;i++) v[i]=sbt.v[i]>65535 ? 65535 : sbt.v[i];
+      l=0;
+      break;
+    case 3: {                           // Read the value H
+      uint32_t x=h<SBT_WORDS ? v[h] : 0;
+      l=(uint8_t)x; h=(uint8_t)(x>>8);
+      break; }
+    case 4:                             // Playback. H 0: New 1: Old
+      sb_old_playback=h&1;
+      l=0;
+      break;
+    case 6:                             // Record
+      sbr.on=false;
+      __dmb();
+      if (!sbr.data)
+        {                               // A malloc that fails stops the Pico : Check before, and keep 24 KB
+          uint32_t room=(uint32_t)&__HeapLimit-(uint32_t)sbrk(0);
+          uint32_t size=room<44*1024 ? 0 : room-24*1024;
+          if (size>80*1024) size=80*1024;
+          if (size) { sbr.data=(uint8_t *)malloc(size); sbr.size=size; }
+        }
+      if (!sbr.data) { l=1; break; }
+      sbr.count=sbr.total=sbr.irqs=sbr.late=sbr.ncmd=sbr.quiet=sbr.extra=0;
+      sbr.quiet=4000;                   // Starts with the first sound
+      sbr.start_us=time_us_32();
+      __dmb();
+      sbr.on=true;
+      l=0;
+      break;
+    default:
+      l=0xFF;
+  }
+}
+
+// Text of the last test, for SBTEST.LOG
+int sbdsp_test_text(char *t,int size)
+{
+  static const char *const name[SBT_WORDS]={"bytes","wrong","slips","tc","late","wait_us","full","empty","irq","ack_us","i2s","extra"};
+  int n=snprintf(t,size,"SBTEST irq=%u dma=%u rate=%u",sbdsp.irq,sbdsp.dma8,sbdsp.sample_rate);
+  for (int i=0;i<SBT_WORDS;i++) n+=snprintf(t+n,size-n," %s=%lu",name[i],(unsigned long)sbt.v[i]);
+  for (uint32_t i=0;i<sbt.errors && i<SBT_ERRORS;i++)
+     n+=snprintf(t+n,size-n," %lu:%02X/%02X",(unsigned long)sbt.err[i].index,sbt.err[i].expected,sbt.err[i].got);
+  n+=snprintf(t+n,size-n,"\r\n");
+  return n;
 }
 #endif //BOARD_WM10

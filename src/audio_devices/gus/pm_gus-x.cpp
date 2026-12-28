@@ -1430,6 +1430,13 @@ void __not_in_flash_func(write_gus)(Bitu port, Bitu val) {
 
 static bool GUS_DMA_Active = false;
 
+// True if the MSB of the byte for dmaAddr must be inverted
+static __force_inline bool GUS_DMA_InvertMsb() {
+    if (!(myGUS.DMAControl & 0x80)) return false;
+    if (myGUS.DMAControl & 0x40) return (myGUS.dmaAddr & 0x1) != 0;   // 16-bit data
+    return true;
+}
+
 #ifdef POLLING_DMA
 __force_inline
 #endif
@@ -1447,18 +1454,7 @@ uint32_t __not_in_flash_func(GUS_DMA_EventHandler)(Bitu val) {
     }
 
     myGUS.dmaWaiting = true;
-    bool invert_msb = false;
-    if (myGUS.DMAControl & 0x80) {
-        if (myGUS.DMAControl & 0x40) {
-            // 16-bit data
-            if ((myGUS.dmaAddr & 0x1)) {
-                invert_msb = true;
-            }
-        } else {
-            invert_msb = true;
-        }
-    }
-    myGUS.invertMsb = invert_msb;
+    myGUS.invertMsb = GUS_DMA_InvertMsb();
     
     isa_dma_start_write();
 //    DMA_Start_Write(&dma_config);
@@ -1469,6 +1465,7 @@ static PIC_TimerEvent GUS_DMA_Event = {
 };
 
 void __not_in_flash_func(GUS_DMA_isr()) {
+    const bool requested = myGUS.dmaWaiting;   // false : One more byte sent by the PC (Demand mode DMA)
     myGUS.dmaWaiting = false;
     // Pull data from PIO even if we have to throw it away, because otherwise it will be stalled
 //    const uint32_t dma_data = DMA_Complete_Write(&dma_config);
@@ -1485,6 +1482,7 @@ void __not_in_flash_func(GUS_DMA_isr()) {
         return;
     }
 
+    if (!requested) myGUS.invertMsb = GUS_DMA_InvertMsb();
     const uint8_t dma_data8 = dma_data & 0xffu;
 #ifdef PSRAM
     // psram_write8_async(&psram_spi, myGUS.dmaAddr, myGUS.invertMsb ? dma_data8 ^ 0x80 : dma_data8);
@@ -1520,7 +1518,7 @@ void __not_in_flash_func(GUS_DMA_isr()) {
     } else {
         ++myGUS.dmaAddr;
         /* keep going */
-        PIC_AddEvent(&GUS_DMA_Event, myGUS.dmaInterval, 0);
+        if (requested) PIC_AddEvent(&GUS_DMA_Event, myGUS.dmaInterval, 0);   // Otherwise already planned
     }
 }
 

@@ -194,6 +194,10 @@ If not, see <https://www.gnu.org/licenses/>.
 //  0: Read the clock. L: 0 Off, 1 Not received yet, 2 Ok  H: 1/100 s
 //  1: Year (Word)  2: L Month H Day  3: L Hour H Minute  4: L Second H Day of the week (0: Sunday)
 #define CMD_GetTime        0xA2
+// Sound Blaster test (PMSBTEST.COM, sb_test.h). CmdDataL 1: Start 2: Stop 3: Read the value CmdDataH
+//  4: Playback CmdDataH 0: New 1: Old  5: Add the result to SBTEST.LOG on the SD
+//  6: Record the samples of a game  7: Save them to SBREC.WAV and the DSP commands to SBREC.TXT
+#define CMD_SBTest         0xA3
 #define RTC_BUF_OFFS       0x1F00     // 7-byte RTC buffer in DPRAM
 #define RTC_BUF_SIZE       7
 

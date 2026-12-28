@@ -66,7 +66,11 @@ __force_inline bool isa_dma_isr_active(irq_handler_t dma_isr)
 __force_inline extern void isa_dma_start_write()
 {
 #if USE_HWDMA    
+#if BOARD_PM20
+  pio_sm_exec(DMA_PIO, DMA_SM, pio_encode_set(pio_pins, 0));   // DRQ up (inverted). The PIO code lowers it when the byte arrives
+#else
   pio_sm_put_blocking(DMA_PIO, DMA_SM, 0xffffffffu);
+#endif
 #else
 //  sbdsp.vdma_to_send++;      // Ask one more byte to transfer
 #endif
