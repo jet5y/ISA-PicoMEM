@@ -7,12 +7,19 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-typedef enum { WF_OK = 0, WF_NOT_FOUND, WF_NAME, WF_SIZE, WF_OTHER_DRIVE, WF_BUSY, WF_SD, WF_NOT_SAVED } web_floppy_res_t;
+typedef enum { WF_OK = 0, WF_NOT_FOUND, WF_NAME, WF_SIZE, WF_OTHER_DRIVE, WF_BUSY, WF_SD, WF_NOT_SAVED, WF_VHD, WF_TWIN, WF_READ_ONLY } web_floppy_res_t;
 
 // path : Full path of the image, like "/FLOPPY/GAMES/DISK1.IMG", "/" to eject. The SD must be enabled.
 // Like Ctrl+Shift+F2, the change is saved in the configuration (WF_NOT_SAVED : only for this session)
 web_floppy_res_t web_floppy_set(uint8_t drive, const char *path);
 void web_floppy_name(uint8_t drive, char *text, size_t size);   // Text for the user
+
+// Hard disk images, used after the next start of the PC. disk : 0 to 3. path : like "/HDD/DOS.IMG", "/" for none.
+// The images used now are not changed
+web_floppy_res_t web_hdd_set(uint8_t disk, const char *path);
+bool web_hdd_name(uint8_t disk, bool next, char *text, size_t size);  // Text for the user, now or after a restart. False if there is no disk
+bool web_hdd_changed(uint8_t disk);                             // Another image after the next restart
+void web_hdd_mounted(void);                                     // The PC starts : The images of the configuration are in use
 
 // Images mounted as floppy or hard disk
 // Backup of an image while the PC uses it, in parts of 16 MB. The parts written by the PC are remembered : read again

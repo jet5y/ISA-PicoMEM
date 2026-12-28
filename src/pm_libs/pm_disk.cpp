@@ -1608,22 +1608,38 @@ return cfg_result;
 
 // Save only the images of the floppy drives : the other settings can be changed for the session only.
 // The file is changed in place, never emptied. Called by the web page, the SD must be enabled
-bool pm_SaveFloppyConfig()
+typedef struct { FSIZE_t ofs; const void *data; UINT size; } cfg_part_t;
+static bool save_config_parts(const cfg_part_t (&part)[3])
 {
   static FIL cfg;      // Too big for the stack
   UINT bw;
-  const struct { FSIZE_t ofs; const void *data; UINT size; } part[] = {
-    { offsetof(PMCFG_t, FDD),           PM_Config->FDD,           sizeof PM_Config->FDD },
-    { offsetof(PMCFG_t, FDDPath),       PM_Config->FDDPath,       sizeof PM_Config->FDDPath },
-    { offsetof(PMCFG_t, FDD_Attribute), PM_Config->FDD_Attribute, sizeof PM_Config->FDD_Attribute } };
 
   if (f_open(&cfg, "0:/PICOMEM.CFG", FA_OPEN_EXISTING | FA_READ | FA_WRITE) != FR_OK) return false;
   bool ok = f_size(&cfg) == sizeof(PMCFG_t);        // Else the file of another version : Saved by the BIOS menu
   for (auto &p : part)
       ok = ok && f_lseek(&cfg, p.ofs) == FR_OK && f_write(&cfg, p.data, p.size, &bw) == FR_OK && bw == p.size;
   if (f_close(&cfg) != FR_OK) ok = false;
-  if (!ok) PM_WARNING("[DSK][CFG] Floppy images not saved\n");
+  if (!ok) PM_WARNING("[DSK][CFG] Disk images not saved\n");
   return ok;
+}
+
+bool pm_SaveFloppyConfig()
+{
+  const cfg_part_t part[3] = {
+    { offsetof(PMCFG_t, FDD),           PM_Config->FDD,           sizeof PM_Config->FDD },
+    { offsetof(PMCFG_t, FDDPath),       PM_Config->FDDPath,       sizeof PM_Config->FDDPath },
+    { offsetof(PMCFG_t, FDD_Attribute), PM_Config->FDD_Attribute, sizeof PM_Config->FDD_Attribute } };
+  return save_config_parts(part);
+}
+
+// Same for the hard disks
+bool pm_SaveHddConfig()
+{
+  const cfg_part_t part[3] = {
+    { offsetof(PMCFG_t, HDD),           PM_Config->HDD,           sizeof PM_Config->HDD },
+    { offsetof(PMCFG_t, HDDPath),       PM_Config->HDDPath,       sizeof PM_Config->HDDPath },
+    { offsetof(PMCFG_t, HDD_Attribute), PM_Config->HDD_Attribute, sizeof PM_Config->HDD_Attribute } };
+  return save_config_parts(part);
 }
 
 uint8_t pm_SaveConfig()

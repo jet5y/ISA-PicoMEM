@@ -108,6 +108,117 @@ static const FIL *mounted(int i)
     return f->obj.fs ? f : NULL;
 }
 
+/* Hard disks : The configuration is changed now, but the PC mounts the images only when it starts (CMD_HDD_Mount).
+ * Until then, hdd_old keeps the names of the images still in use. */
+static struct { bool changed; char name[14], path[64]; FATFS *fs; DWORD clust; } hdd_old[4];   // fs, clust : The new image
+
+void web_hdd_mounted(void) { for (int i = 0; i < 4; i++) hdd_old[i].changed = false; }
+bool web_hdd_changed(uint8_t d) { return hdd_old[d].changed; }
+
+static bool hdd_text(const char *path, const char *name, const char *more, char *text, size_t size)
+{
+    if (!name[0]) snprintf(text, size, "no image");
+      else snprintf(text, size, "%.63s%.13s%s", path, name, more);
+    return name[0] != 0;
+}
+
+bool web_hdd_name(uint8_t d, bool next, char *text, size_t size)
+{
+    if (!next && hdd_old[d].changed) return hdd_text(hdd_old[d].path, hdd_old[d].name, "", text, size);
+    if ((PM_Config->HDD[d].size >> 8) == 0xFE) { snprintf(text, size, "hard disk %u of the PC", (PM_Config->HDD[d].size & 3) + 1u); return true; }
+    return hdd_text(PM_Config->HDDPath[d], PM_Config->HDD[d].name,
+                    PM_Config->HDD_Attribute[d] & 0x40 ? " (USB)" : next || mounted(d + 2) ? "" : " (not found when the PC started)", text, size);
+}
+
+static FRESULT hdd_open(FIL *f, uint8_t d)        // Next image of this disk
+{
+    static char p[96];
+    snprintf(p, sizeof p, "0:/HDD/%.63s%.13s.img", PM_Config->HDDPath[d], PM_Config->HDD[d].name);
+    FRESULT fr = f_open(f, p, FA_READ);
+    if (fr != FR_NO_FILE) return fr;
+    strcpy(p + strlen(p) - 3, "vhd");
+    return f_open(f, p, FA_READ);
+}
+
+web_floppy_res_t web_hdd_set(uint8_t d, const char *path)
+{
+    static FIL f;                                 // Too big for the stack
+    static FILINFO fi;
+    static char full[96], new_path[64], new_name[14];
+    static uint8_t foot[512];
+    if (d > 3) return WF_NAME;
+    new_path[0] = new_name[0] = 0;
+    uint16_t mb = 0;
+    FATFS *vol = NULL;
+    DWORD start = 0;
+    if (strcmp(path, "/") != 0) {
+        // "/HDD/" + folder with its last '/' (HDDPath) + name without extension (HDD.name)
+        if (strncasecmp(path, "/HDD/", 5) != 0) return WF_NAME;
+        path += 5;
+        const char *name = strrchr(path, '/');
+        name = name ? name + 1 : path;
+        size_t dir = (size_t)(name - path), n = strlen(name);
+        if (n < 5) return WF_NAME;
+        n -= 4;
+        const bool vhd = strcasecmp(name + n, ".vhd") == 0;
+        if ((!vhd && strcasecmp(name + n, ".img") != 0) || n >= sizeof new_name || dir >= sizeof new_path || !name_ok(name)) return WF_NAME;
+        memcpy(new_path, path, dir); new_path[dir] = 0;
+        memcpy(new_name, name, n);   new_name[n] = 0;
+
+        snprintf(full, sizeof full, "0:/HDD/%s", path);
+        FRESULT fr = f_stat(full, &fi);
+        if (fr == FR_NO_FILE || fr == FR_NO_PATH || fr == FR_INVALID_NAME || (fr == FR_OK && (fi.fattrib & AM_DIR))) return WF_NOT_FOUND;
+        if (fr != FR_OK) return WF_SD;
+        if (fi.fattrib & AM_RDO) return WF_READ_ONLY;       // Mounted for reading and writing
+        if (fi.fsize < 1024 * 1024 || fi.fsize % 512 || fi.fsize > 0xFFFFFFFFu) return WF_SIZE;
+        mb = (uint16_t)(fi.fsize >> 20);
+        if ((fr = f_open(&f, full, FA_READ)) != FR_OK) return WF_SD;
+        vol = f.obj.fs; start = f.obj.sclust;
+        UINT got = 512;
+        if (vhd && (fr = f_lseek(&f, fi.fsize - 512)) == FR_OK) fr = f_read(&f, foot, 512, &got);
+        f_close(&f);
+        if (fr != FR_OK || got != 512) return WF_SD;
+        if (vhd) {
+            if (memcmp(foot, "conectix", 8) != 0 || foot[60] || foot[61] || foot[62] || foot[63] != 2) return WF_VHD;   // Fixed size only
+            strcpy(full + strlen(full) - 3, "img");          // This one would be used
+            if (f_stat(full, &fi) == FR_OK) return WF_TWIN;
+        }
+        for (uint8_t i = 0; i < 4; i++) {         // Two disks writing to one file would damage it
+            if (i == d || !PM_Config->HDD[i].name[0] || (PM_Config->HDD[i].size >> 8) == 0xFE || (PM_Config->HDD_Attribute[i] & 0x40)) continue;
+            if (hdd_open(&f, i) != FR_OK) continue;
+            const bool same = f.obj.fs == vol && f.obj.sclust == start;
+            f_close(&f);
+            if (same) return WF_OTHER_DRIVE;
+        }
+    }
+
+    static FSizeName_t was;                       // To cancel if it can't be saved
+    static char was_path[64];
+    was = PM_Config->HDD[d];
+    memcpy(was_path, PM_Config->HDDPath[d], sizeof was_path);
+    const uint8_t was_attr = PM_Config->HDD_Attribute[d];
+    PM_Config->HDD[d].size = mb;
+    strcpy(PM_Config->HDD[d].name, new_name);
+    strcpy(PM_Config->HDDPath[d], new_path);
+    PM_Config->HDD_Attribute[d] &= (uint8_t)~0x40;          // On the SD
+    if (!pm_SaveHddConfig()) {
+        PM_Config->HDD[d] = was;
+        memcpy(PM_Config->HDDPath[d], was_path, sizeof was_path);
+        PM_Config->HDD_Attribute[d] = was_attr;
+        return WF_SD;
+    }
+    if (!hdd_old[d].changed) {
+        const bool pc = (was.size >> 8) == 0xFE;
+        snprintf(hdd_old[d].name, sizeof hdd_old[d].name, "%.13s", pc ? "PC hard disk" : mounted(d + 2) ? was.name : "");
+        snprintf(hdd_old[d].path, sizeof hdd_old[d].path, "%.63s", pc || !mounted(d + 2) ? "" : was_path);
+    }
+    hdd_old[d].fs = vol;
+    hdd_old[d].clust = start;
+    // The image used now chosen again : No change
+    hdd_old[d].changed = strcasecmp(hdd_old[d].name, new_name) != 0 || strcasecmp(hdd_old[d].path, new_path) != 0;
+    return WF_OK;
+}
+
 bool web_image_in_use(const FIL *f)
 {
     if (!f->obj.sclust) return false;             // Empty file
@@ -165,7 +276,7 @@ bool web_image_maybe(const char *name, FSIZE_t size)
     for (int i = 0; i < 6; i++) {
         const FIL *m = mounted(i);
         if (!m || f_size(m) != size) continue;
-        const char *n = i < 2 ? PM_Config->FDD[i].name : PM_Config->HDD[i - 2].name;
+        const char *n = i < 2 ? PM_Config->FDD[i].name : hdd_old[i - 2].changed ? hdd_old[i - 2].name : PM_Config->HDD[i - 2].name;
         size_t l = strlen(n);
         if (l && strncasecmp(name, n, l) == 0 && name[l] == '.') return true;
     }
@@ -174,6 +285,8 @@ bool web_image_maybe(const char *name, FSIZE_t size)
 
 bool web_file_busy(const FIL *f)
 {
+    for (int i = 0; i < 4; i++)                   // Needed by the next start of the PC
+        if (hdd_old[i].changed && hdd_old[i].fs == f->obj.fs && hdd_old[i].clust && hdd_old[i].clust == f->obj.sclust) return true;
     return web_image_in_use(f) || pm_dfs_file_opened(f) || cdi_file_opened(f);
 }
 
@@ -187,7 +300,10 @@ static bool inside(const char *folder, const char *root, const char *sub)
 
 bool web_folder_busy(const char *path)
 {
-    for (int i = 0; i < 6; i++)
-        if (mounted(i) && inside(path, i < 2 ? "/FLOPPY/" : "/HDD/", i < 2 ? PM_Config->FDDPath[i] : PM_Config->HDDPath[i - 2])) return true;
+    for (int i = 0; i < 2; i++) if (mounted(i) && inside(path, "/FLOPPY/", PM_Config->FDDPath[i])) return true;
+    for (int i = 0; i < 4; i++) {
+        if (PM_Config->HDD[i].name[0] && inside(path, "/HDD/", PM_Config->HDDPath[i])) return true;
+        if (mounted(i + 2) && hdd_old[i].changed && inside(path, "/HDD/", hdd_old[i].path)) return true;
+    }
     return PM_Config->CDR.name[0] && inside(path, "/CDROM/", PM_Config->CDRPath);
 }

@@ -180,6 +180,29 @@ static void build_head(web_conn_t *c)
     web_out_str(&o, s);
     if (!pm_soundcfg_enabled()) web_out_str(&o, "-off");
     web_out_str(&o, page_sound);
+    for (uint8_t i = 0; i < 4; i++) {        // A: B: C: D:
+        static char disk[128];
+        const uint8_t d = i & 1;
+        bool used = true;
+        if (i < 2) { web_floppy_name(d, disk, sizeof disk); used = strcmp(disk, "no image") != 0; }
+          else web_hdd_name(d, false, disk, sizeof disk);
+        web_out_str(&o, i < 2 ? "<div><b>Floppy " : "<div><b>Hard disk ");
+        web_out_str(&o, i == 0 ? "A:" : i == 1 ? "B:" : i == 2 ? "C:" : "D:");
+        web_out_str(&o, "</b><span>");
+        web_out_html(&o, disk);
+        if (i >= 2) {
+            used = web_hdd_name(d, true, disk, sizeof disk);
+            if (web_hdd_changed(d)) {
+                web_out_str(&o, "<br><b class=t>AFTER A RESTART: ");
+                web_out_html(&o, disk);
+                web_out_str(&o, "</b>");
+            }
+        }
+        web_out_str(&o, "</span>");
+        if (used && i != 2) web_out_str(&o, i == 0 ? "<button class=e value=a>Eject</button>" : i == 1 ? "<button class=e value=b>Eject</button>" : "<button class=e value=e>Remove</button>");
+        web_out_str(&o, "</div>");
+    }
+    web_out_str(&o, page_drives);
     web_out_html(&o, c->path);
     if (c->path[1]) {                        // Not the root : Link to the parent folder
         static char up[WEB_PATH_SIZE];       // Not on the stack : 2KB only
@@ -192,14 +215,6 @@ static void build_head(web_conn_t *c)
         web_out_str(&o, "\">Up one folder</a>");
     }
     web_out_str(&o, page_path);
-    for (uint8_t i = 0; i < 2; i++) {
-        static char disk[96];
-        web_floppy_name(i, disk, sizeof disk);
-        web_out_str(&o, i ? "<span><b>B:</b> " : "<span><b>A:</b> ");
-        web_out_html(&o, disk);
-        web_out_str(&o, i ? " <button class=e value=b>Eject B:</button></span>" : " <button class=e value=a>Eject A:</button></span>");
-    }
-    web_out_str(&o, page_drives);
     if (!o.ok) {                             // Path too long. The answer has started : end the page
         web_out_init(&o, c->out, sizeof c->out);
         web_out_str(&o, "\"></section><p>Folder name too long");
@@ -444,6 +459,28 @@ static void change_floppy(web_conn_t *c, uint8_t drive)
     reply_error(c, t[res].status, "", t[res].text);
 }
 
+// Hard disk image used after the next start of the PC
+static void change_disk(web_conn_t *c, uint8_t disk)
+{
+    static const struct { const char *status, *text; } t[] = {
+        [WF_OK]          = { "200 OK", "Done" },
+        [WF_NOT_FOUND]   = { "404 Not Found", "File not found" },
+        [WF_NAME]        = { "400 Bad Request", "Not possible with this name or folder: 13 characters maximum before .IMG" },
+        [WF_SIZE]        = { "400 Bad Request", "This is not the size of a hard disk image" },
+        [WF_OTHER_DRIVE] = { "409 Conflict", "This image is already chosen for another disk" },
+        [WF_BUSY]        = { "409 Conflict", "Not possible now" },
+        [WF_SD]          = { "503 Service Unavailable", "Not saved: SD card error, or no settings saved yet in the PicoMEM setup menu" },
+        [WF_NOT_SAVED]   = { "503 Service Unavailable", "Not saved" },
+        [WF_VHD]         = { "400 Bad Request", "Only fixed size VHD images can be used" },
+        [WF_TWIN]        = { "409 Conflict", "There is an .IMG file with the same name: rename one of them" },
+        [WF_READ_ONLY]   = { "409 Conflict", "This file is read only" },
+    };
+    web_floppy_res_t res = WF_SD;
+    if (PM_EnableSD()) res = web_hdd_set(disk, c->path);
+    PM_PICO_EnablePSRAM();
+    reply_error(c, t[res].status, "", t[res].text);
+}
+
 static void change_sound(web_conn_t *c)
 {
     static const struct { const char *status, *text; } t[] = {
@@ -563,7 +600,7 @@ static void start_response(web_conn_t *c)
     if (c->is_post && !c->our_page) { reply_error(c, "403 Forbidden", "", "Use the PicoMEM page"); return; }
     if (strcmp(c->path, "/") != 0) { reply_error(c, "404 Not Found", "", "Not found"); return; }
     char op = q && q[0] && q[1] == '=' ? q[0] : 0;
-    if (c->is_post && op != 'u' && op != 'm' && op != 'a' && op != 'b' && op != 'x' && op != 'r' && op != 's' && op != 'w' && op != 'k' && op != 'j') { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
+    if (c->is_post && op != 'u' && op != 'm' && op != 'a' && op != 'b' && op != 'x' && op != 'r' && op != 's' && op != 'w' && op != 'k' && op != 'j' && op != 'c' && op != 'e') { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
     const char *part = "";
     if (op == 'f' || op == 'd' || op == 'i' || c->is_post) {
         char *amp = strchr(q, '&');
@@ -593,6 +630,7 @@ static void start_response(web_conn_t *c)
           else start_backup(c, op, full, part);
         return;
     }
+    if (c->is_post && (op == 'c' || op == 'e')) { change_disk(c, op == 'e'); return; }
     if (c->is_post && op == 's') { change_sound(c); return; }
     if (c->is_post && op == 'w') { start_check(c); return; }
     if (c->is_post) {

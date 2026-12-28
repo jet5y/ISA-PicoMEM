@@ -23,6 +23,7 @@ If not, see <https://www.gnu.org/licenses/>.
 
 #if PM_WEB
 #include "pm_webnet.h"
+#include "pm_web/web_floppy.h"
 #include "pm_clock.h"
 #endif
 #include <stdio.h>
@@ -2127,6 +2128,9 @@ watchdog_disable();
      PM_INFO("[DSK][HDD] Total HDD:%d/%d\n",New_DiskNB,PC_DiskNB);
 
      PM_INFO2("[DSK][HDD] Mount End\n");
+#if PM_WEB
+     web_hdd_mounted();
+#endif
      PM_PICO_EnablePSRAM();  // Re enable the PSRAM for the Memory emulation   
      PM_Status=STAT_READY;
      break;

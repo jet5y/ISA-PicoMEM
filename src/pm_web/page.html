@@ -8,19 +8,19 @@ h1{font-size:1.35rem;margin:.4rem 0 .8rem}h2{font-size:1.1rem;margin:0 0 .8rem}a
 #tabs{display:flex;flex-wrap:wrap;gap:.2rem;border-bottom:2px solid var(--line);margin-bottom:1rem}
 #tabs a{padding:.6rem 1rem;text-decoration:none;color:var(--fg);border-bottom:4px solid transparent;margin-bottom:-2px}
 #tabs a[aria-current]{border-color:var(--link);font-weight:600}.busy #tabs a{opacity:.4;pointer-events:none}
-section{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1rem}
+section,.card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1rem}#files{background:none;border:0;padding:0}.card{margin:0 0 1.2rem;padding:1.2rem}.card p:last-child{margin-bottom:0}
 button,input,select{font:inherit;margin:.15rem;padding:.3rem .6rem;max-width:100%}input[type=checkbox]{width:1.2rem;height:1.2rem;vertical-align:middle}
 .go{background:var(--link);color:var(--bg);border:0;border-radius:4px;padding:.6rem 1.1rem;font-weight:600}.go:disabled{opacity:.4}
 .box{border-radius:6px;padding:.8rem 1rem;margin:0 0 1rem;font-weight:600}.box ul{margin:.3rem 0;padding-left:1.3rem}
 .bad{background:var(--bad);color:#fff}.ok{background:var(--ok);color:#fff}.warn{border:3px solid var(--warn)}
 progress{width:100%;height:1.6rem;display:block;margin:.4rem 0}
-#m{position:sticky;top:0;z-index:1}#drives{display:flex;flex-wrap:wrap;gap:.4rem 1.5rem;margin:0 0 .8rem}
+#m{position:sticky;top:0;z-index:1}.t{color:var(--warn)}#drives div{display:grid;grid-template-columns:7.5rem 1fr auto;align-items:center;gap:.6rem;min-height:3rem;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.o{display:grid;grid-template-columns:11rem 1fr;align-items:center;gap:.3rem .8rem;padding:.3rem 0 .6rem}.o button{text-align:left}.o+.o{border-top:1px solid var(--line);padding-top:.6rem}.open td{border-bottom:0;font-weight:600}
 #path{overflow-wrap:anywhere;margin:0 0 .5rem;font-weight:600}#path a{font-weight:400}
 table{width:100%;border-collapse:collapse;margin-top:.8rem}td,th{padding:.45rem .5rem;border-bottom:1px solid var(--line);text-align:left;overflow-wrap:anywhere}
 td+td,th+th{text-align:right;white-space:nowrap}.note{color:var(--soft)}
 #s label{display:grid;grid-template-columns:10rem 1fr;align-items:center;max-width:26rem;margin:.2rem 0}
 li.now{font-weight:700}li.done::after{content:" - done"}code{font-size:1.05em}
-@media(max-width:36rem){td:nth-child(3),th:nth-child(3){display:none}#s label{grid-template-columns:1fr}}
+@media(max-width:36rem){.o{grid-template-columns:1fr}#drives div{grid-template-columns:6rem 1fr auto}td:nth-child(3),th:nth-child(3){display:none}#s label{grid-template-columns:1fr}}
 </style><h1>PicoMEM</h1><nav id=tabs><a href="#tab-files">File Manager</a><a href="#tab-settings">Settings</a><a href="#tab-firmware">Firmware Updater</a></nav>
 <div id=m role=status class=box hidden></div><progress id=p max=100 hidden></progress>
 <section id=firmware hidden><h2>Firmware Updater</h2><p id=v data-r="{RESULT}">Installed firmware: <span>{NAME}</span></p>
@@ -33,12 +33,15 @@ li.now{font-weight:700}li.done::after{content:" - done"}code{font-size:1.05em}
 <ol id=fl><li>Send the file to the card<li>Check the file<li>Install it<li>Turn the PC off and on</ol></div></section>
 <section id=settings hidden><h2>Sound</h2><p>Used now, and each time the PC starts.</p>
 <div id=s data-v="{SOUND}"></div></section>
-<section id=files hidden><div id=path>{PATH}</div><div id=drives>{DRIVES}</div>
-<input type=file id=f multiple hidden><button id=u>Upload here</button> <button id=w>New folder</button>
+<section id=files hidden><div class=card><h2>PC drives</h2><div id=drives>{DRIVES}</div>
+<p class=note><b>DO NOT eject or change a floppy while the PC is reading or writing it.</b></div>
+<div class=card><h2>Send files to the PC</h2><p>Choose files or a ZIP. They are copied to a new floppy image, ready to use on the PC.
+<p><label>Floppy drive: <select id=sd><option value=b>B:<option value=a>A:</select></label><p><button id=sb class=go>Choose the files</button><input type=file id=sf multiple hidden></div>
+<div class=card><h2>Files on the SD card</h2><div id=path>{PATH}</div>
+<div><input type=file id=f multiple hidden><button id=u>Upload to this folder</button> <button id=w>New folder</button></div>
 <form id=g hidden><label>Folder name: <input id=n size=20></label><button id=k>Create</button></form>
-<table><thead><tr><th>Name<th>Size<th>Modified</thead><tbody id=t>{ROWS}</table>
-<p class=note>Click a file to download it. For a disk image in use by the PC, use <b>Back up</b>: the PC must stay at the DOS prompt until the end. Image names: 13 characters maximum before .IMG.
-<p><b>DO NOT change a floppy while the PC is reading or writing it.</b></section><script>
+<table><thead><tr><th>Name<th>Size<th>Modified<th></thead><tbody id=t>{ROWS}</table>
+<p class=note>Click a file name to download it.</div></section><script>
 var $=function(i){return document.getElementById(i)},t=$('t'),r=[].slice.call(t.rows),q=[],bad=[],n=0,busy=false,tab='';
 r.forEach(function(x){x.n=x.cells[0].firstChild.textContent});
 r.sort(function(a,b){return b.dataset.d-a.dataset.d||a.n.localeCompare(b.n,undefined,{numeric:true})});
@@ -90,17 +93,81 @@ function changed(s){todo=s.trim()?s.trim().split(' ').map(Number):[];if(!todo.le
 if(++round>5)return stop('The PC keeps writing to this disk. Exit all programs, go to the DOS prompt and try again.');total=did+todo.length;show();one(0)}
 function done(){var b=new Blob(parts,{type:'application/octet-stream'});if(b.size!=size)return stop('Wrong size.');
 var d=new Date(),z=function(v){return ('0'+v).slice(-2)},i=name.lastIndexOf('.'),f=name.slice(0,i).slice(0,8)+'-'+z(d.getMonth()+1)+z(d.getDate())+name.slice(i);
-lock(false);save(b,f);say('BACKUP FINISHED: '+f+'. Check that your browser has saved it. To restore it, upload it here, then choose it in the PicoMEM setup menu.','ok')}
+lock(false);save(b,f);say('BACKUP FINISHED: '+f+'. Check that your browser has saved it. To restore it, upload it in the HDD folder under a new name, then choose Options, Use as C:.','ok')}
 lock(true);show0();ask('k',function(s){size=+s;total=Math.ceil(size/PART);for(var i=0;i<total;i++)todo.push(i);show();one(0)},0);
 function show0(){total=1;show()}}
-r.forEach(function(x){if(x.dataset.u)btn(x.cells[0],'Back up',function(){if(!busy)backup(d+x.n,x.n)})});
-r.forEach(function(x){var a=x.querySelector('a');if(!a)return;var c=x.cells[0],m=x.n.replace('/',''),z=x.cells[1].textContent;
-if(x.dataset.d=='0'&&!(/ MB$/.test(z)&&parseFloat(z)>64))a.onclick=function(e){e.preventDefault();if(!busy)get(a,m)};
-if(/^\/floppy\//i.test(d)&&/\.img$/i.test(x.n))['a','b'].forEach(function(k){btn(c,'Put in '+k.toUpperCase()+':',function(){act(k,d+m)})});
-var o=btn(c,'More',function(){o.remove();
-var a=btn(c,'Rename',function(){a.remove();var i=document.createElement('input');i.value=m;c.append(' ',i);
-btn(c,'Save name',function(){var v=i.value.trim();if(v&&v!=m)act('r',d+m,v)});i.focus()});
-var z=btn(c,'Delete',function(){if(z.ok)act('x',d+m);else{z.ok=1;z.className='bad';z.textContent='DELETE FOREVER? Click again'}})})});
+var enc=function(s){return [].map.call(s,function(c){return c.charCodeAt(0)})},CAP=2847;
+function crc(b){var T=crc.t,c=-1,i,k;if(!T){T=crc.t=[];for(i=0;i<256;i++){c=i;for(k=0;k<8;k++)c=c&1?c>>>1^0xEDB88320:c>>>1;T[i]=c}c=-1}for(i=0;i<b.length;i++)c=T[(c^b[i])&255]^c>>>8;return ~c>>>0}
+async function unzip(name,b){var v=new DataView(b.buffer,b.byteOffset,b.length),e=b.length-22,o=[],i,n,p,no=function(w){return new Error(name+': '+w)};
+while(e>=0&&v.getUint32(e,true)!=0x06054b50)e--;if(e<0)throw no('this is not a ZIP file');
+n=v.getUint16(e+10,true);p=v.getUint32(e+16,true);if(n==65535||p==0xFFFFFFFF)throw no('ZIP file too big');
+for(i=0;i<n;i++){if(p+46>b.length||v.getUint32(p,true)!=0x02014b50)throw no('damaged ZIP file');
+var fl=v.getUint16(p+8,true),me=v.getUint16(p+10,true),tm=v.getUint32(p+12,true),cr=v.getUint32(p+16,true),cs=v.getUint32(p+20,true),us=v.getUint32(p+24,true),nl=v.getUint16(p+28,true),h=v.getUint32(p+42,true);
+var f=new TextDecoder(fl&2048?'utf-8':'latin1').decode(b.subarray(p+46,p+46+nl)).replace(/\\/g,'/');p+=46+nl+v.getUint16(p+30,true)+v.getUint16(p+32,true);
+if(/\/$/.test(f))continue;if(fl&1)throw no('ZIP file with a password');if(me!=0&&me!=8)throw no('unknown ZIP compression, make a normal ZIP file');
+if(us>CAP*512){o.push({p:f,size:us});continue}
+if(h+30>b.length)throw no('damaged ZIP file');h+=30+v.getUint16(h+26,true)+v.getUint16(h+28,true);var d=b.subarray(h,h+cs);
+if(me)try{d=new Uint8Array(await new Response(new Blob([d]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())}catch(x){throw no('damaged ZIP file')}
+if(d.length!=us||crc(d)!=cr)throw no('damaged ZIP file');o.push({p:f,d:d,size:us,t:tm})}return o}
+function short(n,used){var u=n.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/^\.+/,''),i=u.lastIndexOf('.'),
+c=function(s){return s.replace(/[^A-Z0-9_$~!#%&@^(){}'`-]/g,function(x){return x==' '||x=='.'?'':'_'})},
+b=c(i<0?u:u.slice(0,i))||'FILE',x=i<0?'':c(u.slice(i+1)).slice(0,3),k=0,s,r=b.slice(0,8);
+if(/^(CON|PRN|AUX|NUL|CLOCK\$|COM\d|LPT\d)$/.test(r))r='_'+r.slice(0,7);
+for(;;){s=r+(x?'.'+x:'');if(!used[s]){used[s]=1;return s}k++;r=b.slice(0,7-(''+k).length)+'~'+k}}
+function dosnames(l){var dirs={},used={};l.forEach(function(f){var p=f.p.split('/').filter(function(x){return x&&x!='.'&&x!='..'}),h='',o=[];
+p.forEach(function(x,i){var u=used[h]=used[h]||{},k=h+'/'+x.toLowerCase(),last=i==p.length-1,s;if(last)s=short(x,u);else s=dirs[k]=dirs[k]||short(x,u);o.push(s);h=k});f.o=o})}
+function need(l){var n=0,c={'':1};l.forEach(function(f){n+=Math.ceil(f.size/512);var h='';f.o.forEach(function(x,i){if(i<f.o.length-1){var k=h+'/'+x;if(!c[k]){c[k]=2;c[h]++}h=k}else c[h]++})});
+if(c['']>224)return 1/0;for(var k in c)if(k)n+=Math.ceil(c[k]/16);return n}
+function split(l){var o=[],a=[];l.forEach(function(f){a.push(f);if(need(a)>CAP){a.pop();if(a.length)o.push(a);a=[f]}});if(a.length)o.push(a);return o}
+function floppy(l,no,label){var b=new Uint8Array(1474560),fat=new Uint16Array(CAP+2),nx=2,root={c:0,e:[],s:{}};
+var w=function(o,v,n){while(n--){b[o++]=v&255;v=Math.floor(v/256)}};
+b.set([0xEB,0x3C,0x90].concat(enc('PICOMEM '))),w(11,512,2);b[13]=1;w(14,1,2);b[16]=2;w(17,224,2);w(19,2880,2);b[21]=0xF0;w(22,9,2);w(24,18,2);w(26,2,2);b[38]=0x29;w(39,no>>>0,4);
+b.set(enc((label+'           ').slice(0,11)+'FAT12   '),43);
+b.set([0x31,0xC0,0x8E,0xD8,0xBE,0x5A,0x7C,0xFC,0xAC,0x08,0xC0,0x74,0x09,0xB4,0x0E,0xBB,7,0,0xCD,0x10,0xEB,0xF2,0x30,0xE4,0xCD,0x16,0xCD,0x19].concat(enc('Not a system disk. Remove it and press a key\r\n\0')),62);w(510,0xAA55,2);
+function put(d){var n=Math.ceil(d.length/512),c=n?nx:0;b.set(d,(nx+31)*512);for(var i=0;i<n;i++,nx++)fat[nx]=i<n-1?nx+1:0xFFF;return c}
+function ent(o,n,at,t,c,z){var i=n.lastIndexOf('.'),q=n[0]=='.'?n:i<0?n:n.slice(0,i),x=n[0]=='.'||i<0?'':n.slice(i+1);b.set(enc((q+'        ').slice(0,8)+(x+'   ').slice(0,3)),o);b[o+11]=at;w(o+22,t>>>0,4);w(o+26,c,2);w(o+28,z,4)}
+var now=dostime(new Date()),t=0,D=[root];
+l.forEach(function(f){var h=root;f.o.forEach(function(x,i){if(i<f.o.length-1){if(!h.s[x]){var g={e:[],s:{},n:x,up:h};h.s[x]=g;h.e.push(g);D.push(g)}h=h.s[x]}else h.e.push(f)})});
+D.forEach(function(g){if(g!=root)g.c=put(new Uint8Array(Math.ceil((g.e.length+2)/16)*512))});
+D.forEach(function(g){var o=g==root?19*512:(g.c+31)*512;if(g==root)b.set(enc((label+'           ').slice(0,11)),o),b[o+11]=8,w(o+22,now,4),o+=32;
+else ent(o,'.',16,now,g.c,0),ent(o+32,'..',16,now,g.up.c,0),o+=64;
+g.e.forEach(function(f){if(f.s)ent(o,f.n,16,now,f.c,0);else ent(o,f.o[f.o.length-1],32,f.t||now,put(f.d),f.size);o+=32})});
+fat[0]=0xFF0;fat[1]=0xFFF;for(t=0;t<CAP+2;t++){var q=512+(t*3>>1);if(t&1){b[q]|=fat[t]<<4&240;b[q+1]=fat[t]>>4}else{b[q]=fat[t]&255;b[q+1]=fat[t]>>8}}
+b.copyWithin(10*512,512,10*512);return b}
+function dostime(d){return (((Math.max(d.getFullYear(),1980)-1980)*128+(d.getMonth()+1)*32+d.getDate())*65536+d.getHours()*2048+d.getMinutes()*32+(d.getSeconds()>>1))}
+function later(s,c){lock(false);sessionStorage.pm=JSON.stringify([s,c]);location.reload()}
+async function send(fs,k){var l=[],big=[],i,D=k.toUpperCase()+':';lock(true);say('Preparing the files. DO NOT CLOSE THIS PAGE.','warn');
+try{for(i=0;i<fs.length;i++){if(fs[i].size>104857600)throw new Error(fs[i].name+' is too big');
+if(/\.zip$/i.test(fs[i].name)){(await unzip(fs[i].name,new Uint8Array(await fs[i].arrayBuffer()))).forEach(function(f){l.push(f)})}
+else if(fs[i].size>CAP*512)big.push(fs[i].name);else l.push({p:fs[i].name.replace(/\//g,'_'),d:new Uint8Array(await fs[i].arrayBuffer()),size:fs[i].size,t:dostime(new Date(fs[i].lastModified))})}
+l=l.filter(function(f){if(f.d&&f.size<=CAP*512)return true;big.push(f.p);return false});if(big.length)throw new Error('too big for a floppy disk (1.4 MB maximum for each file): '+big.slice(0,5).join(', ')+(big.length>5?' and '+(big.length-5)+' more':''));
+if(!l.length)throw new Error('there is no file to send');
+dosnames(l);var s=split(l),d=new Date(),z=function(v){return ('0'+v).slice(-2)},base='S'+z(d.getMonth()+1)+z(d.getDate())+'-'+z(d.getHours())+z(d.getMinutes())+z(d.getSeconds());
+if(s.some(function(a){return need(a)>CAP}))throw new Error('a file with its folder, or a folder with too many files, does not fit on one floppy disk');if(s.length>20)throw new Error('this needs '+s.length+' floppy disks, 20 maximum');
+var name=function(i){return base+(s.length>1?String.fromCharCode(65+i):'')+'.img'}}catch(e){lock(false);return say('NOT SENT: '+e.message)}
+var ren=l.filter(function(f){return f.o.join('/')!=f.p.toUpperCase()}).length;
+post('m','/FLOPPY','','',function(){(function up(i){if(i==s.length)return post(k,'/FLOPPY/'+name(0),'','',function(e){
+if(e)return later('The floppy image '+name(0)+' is made, but it is NOT in drive '+D+' Reason: '+e,'bad');
+later('READY. '+l.length+(l.length>1?' files are in drive ':' file is in drive ')+D+' Type '+D+' on the PC, then DIR.'+(s.length>1?' There are '+s.length+' disks: '+name(0)+' to '+name(s.length-1)+'. Change the disk from the FLOPPY folder here, or with Ctrl+Shift+'+(k=='a'?'F2':'F3')+'.':'')+(ren?' Long names were shortened for DOS.':'')+(k=='b'?' If DOS does not find drive B:, restart the PC.':''),'ok')});
+say('Sending disk '+(i+1)+' of '+s.length+'. DO NOT CLOSE THIS PAGE.','warn');bar(0);
+post('u','/FLOPPY/'+name(i),'',new Blob([floppy(s[i],Date.now()%4294967296+i,'PICOMEM'+(s.length>1?' '+(i+1):''))]),function(e){if(e){lock(false);say('NOT SENT: '+e)}else up(i+1)},bar)})(0)})}
+$('sb').onclick=function(){$('sf').value='';$('sf').click()};$('sf').onchange=function(){if($('sf').files.length)send([].slice.call($('sf').files),$('sd').value)};
+var opened;
+r.forEach(function(x){var a=x.querySelector('a'),used=x.dataset.u,c=x.insertCell(),m=x.n.replace('/',''),z=x.cells[1].textContent,p=null;if(!a&&!used)return;
+if(a&&x.dataset.d=='0'&&!(/ MB$/.test(z)&&parseFloat(z)>64))a.onclick=function(e){e.preventDefault();if(!busy)get(a,m)};
+function row(s,note,f){var o=document.createElement('div'),n=document.createElement('span');o.className='o';n.className='note';n.textContent=note;p.cells[0].append(o);var b=btn(o,s,f);b.n=n;o.append(n);return b}
+function fill(){p=document.createElement('tr');p.insertCell().colSpan=4;x.after(p);var file=x.dataset.d=='0';
+if(used)row('Back up','Save a copy on this computer. Leave the PC at the DOS prompt until the end.',function(){if(!busy)backup(d+x.n,x.n)});
+if(a&&/^\/floppy\//i.test(d)&&/\.img$/i.test(x.n))['a','b'].forEach(function(k){row('Put in '+k.toUpperCase()+':','Use this floppy on the PC now.',function(){act(k,d+m)})});
+if(file&&/^\/hdd\//i.test(d)&&/\.(img|vhd)$/i.test(x.n))['C','D'].forEach(function(D,i){var b=row('Use as '+D+':','Start using it after the next restart of the PC.',function(){
+if(!b.ok){b.ok=1;b.className='bad';b.textContent='CHANGE '+D+':? Click again';return}
+lock(true);post(i?'e':'c',d+x.n,'','',function(e){if(e){lock(false);say('NOT CHANGED: '+e)}else later(D+': is '+x.n+' AFTER THE NEXT RESTART. EXIT ALL PROGRAMS on the PC, then restart it. Until then, the PC still uses the old disk. If the PC does not start from it, choose another image here or in the PicoMEM setup menu.','ok')})})});
+if(a){var q=row('Rename',file&&/^\/(floppy|hdd)\//i.test(d)?'Disk images: 13 characters maximum before the extension.':'',function(){if(q.i)return q.i.focus();var i=q.i=document.createElement('input');i.value=m;q.n.textContent='';q.n.append(i);
+btn(q.n,'Save name',function(){var v=i.value.trim();if(v&&v!=m)act('r',d+m,v)});i.focus()});
+var y=row('Delete',file?'':'Only an empty folder can be deleted.',function(){if(y.ok)act('x',d+m);else{y.ok=1;y.className='bad';y.textContent='DELETE FOREVER? Click again'}})}}
+var b=btn(c,'Options',function(){if(opened&&opened!=x)opened.shut();if(p){x.shut();return}fill();x.className='open';b.textContent='Close';b.setAttribute('aria-expanded','true');opened=x});
+b.setAttribute('aria-label','Options for '+m);b.setAttribute('aria-expanded','false');
+x.shut=function(){p.remove();p=null;x.className='';b.textContent='Options';b.setAttribute('aria-expanded','false');opened=null}});
 (function(){var s=$('s'),v=s.dataset.v.split('-'),e=[],h=document.createElement('p');
 function sel(t,o,i){var l=document.createElement('label'),x=document.createElement('select');
 o.forEach(function(p){x.add(new Option(p[1],p[0]))});x.value=v[i];x.onchange=upd;l.append(t,x);s.append(l);e.push(x)}
@@ -137,4 +204,4 @@ var x=new XMLHttpRequest();x.open('GET','/');x.timeout=4000;x.onloadend=function
 if(!p)return void setTimeout(wait,2000,t);
 if(p.dataset.r=='ok'){var o=p.querySelector('span');$('v').querySelector('span').textContent=o?o.textContent:'?';post('x',U,'','',function(){over('UPDATE FINISHED. TURN THE PC OFF AND ON NOW.','ok')})}
 else over('NOT INSTALLED: '+(p.dataset.r||'the card has restarted')+'. The old firmware is still there. TURN THE PC OFF AND ON NOW.')};x.send()}})();
-onhashchange=show;show();</script>
+onhashchange=show;show();if(d!='/'&&tab=='files')$('path').parentNode.scrollIntoView();try{var pm=JSON.parse(sessionStorage.pm);delete sessionStorage.pm;say(pm[0],pm[1])}catch(e){}</script>
