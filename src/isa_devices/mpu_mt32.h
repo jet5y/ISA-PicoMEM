@@ -21,6 +21,23 @@ static const uint8_t mt32_to_gm[128] = {
     47, 117, 118, 118, 118, 116, 115, 119, 115, 112,  55, 124, 123,   0,  14, 117   // 7x Percussion, effects
 };
 
+// The sounds of the font don't have the balance of the MT-32 : volume of the programs, tuned with Monkey Island
+#define MT32_DRUM_GAIN 0.65f
+static inline float mt32_program_gain(uint8_t program)
+{
+    switch (program & 0x7F) {
+        case 9:   return 1.4f;             // Elec Org 2
+        case 32:  return 1.4f;             // Fantasy
+        case 64:
+        case 65:  return 0.85f;            // Acou Bass 1 and 2
+        case 77:  return 0.7f;             // Pan Pipes
+        case 103: return 2.0f;             // Xylophone
+        case 104: return 1.5f;             // Marimba
+        case 110: return 2.0f;             // Bottleblow
+    }
+    return 1.0f;
+}
+
 // MT-32 programs of the channels 2 to 9 at power on
 static const uint8_t mt32_default_program[8] = { 68, 48, 95, 78, 41, 3, 110, 122 };
 

@@ -149,7 +149,23 @@ static void  pmtsf_free(void* ptr)
 tsf* tsfrenderer = NULL;
 
 #include "mpu_mt32.h"
+#include "mpu_reverb.h"
 static bool mpu_mt32=false;   // The game plays for a MT-32
+static float mt32_gain[16];   // Volume correction of the program of each channel
+
+static mpu_reverb_t mt32_reverb;
+static int32_t  mt32_reverb_last[2];
+static uint32_t mt32_reverb_left=0;                               // Buffers to play after the last note
+#define MT32_REVERB_TAIL (2*OUTPUT_SAMPLERATE/PM_SAMPLES_PER_BUFFER)   // 2s
+
+// To call after each change of the program, volume or expression : tsf does not know the correction
+static void mt32_set_volume(int channel)
+{
+  if (!tsfrenderer || !tsfrenderer->channels || channel >= tsfrenderer->channels->channelNum) return;
+  struct tsf_channel *c = &tsfrenderer->channels->channels[channel];
+  float v = (c->midiVolume / 16383.0f) * (c->midiExpression / 16383.0f);
+  tsf_channel_set_volume(tsfrenderer, channel, v * v * v * (mpu_mt32 ? mt32_gain[channel] : 1.0f));
+}
 
 // Set the instruments of all the channels to the General MIDI or MT-32 default
 static void mpu_default_channels()
@@ -162,7 +178,13 @@ static void mpu_default_channels()
     if (channel == MT32_DRUM_CH) tsf_channel_set_presetnumber(tsfrenderer, channel, mpu_mt32 ? MT32_DRUM_KIT : 0, 1); // Not a piano
        else tsf_channel_set_presetnumber(tsfrenderer, channel, program, 0);
     if (mpu_mt32) tsf_channel_set_pitchrange(tsfrenderer, channel, MT32_BEND_RANGE);
+    mt32_gain[channel] = (channel == MT32_DRUM_CH) ? MT32_DRUM_GAIN :
+                         (channel >= 1 && channel <= 8) ? mt32_program_gain(mt32_default_program[channel-1]) : 1.0f;
+    mt32_set_volume(channel);
   }
+  memset(&mt32_reverb, 0, sizeof(mt32_reverb));
+  mt32_reverb_last[0] = mt32_reverb_last[1] = 0;
+  mt32_reverb_left = 0;
 }
 
 /* 0x330: data port
@@ -382,6 +404,7 @@ void dev_mpu_process_messages()
               } else
 */               
               {
+              uint8_t program = midi_msg_tx_cache[1];
               if (mpu_mt32 && !mt32_translate(midi_msg_tx_cache)) cmd_ch=0;   // 0 : Ignored
               switch (cmd_ch & 0xF0) {
                case 0xD0:
@@ -421,6 +444,7 @@ void dev_mpu_process_messages()
                    ardsynth_renderer_message(cmd_ch, midi_msg_tx_cache[1], 0);
                  else if (tsfrenderer)
                    tsf_channel_set_presetnumber(tsfrenderer, cmd_ch & 0x0F, midi_msg_tx_cache[1], (cmd_ch & 0x0F) == 0x9);
+                 if (mpu_mt32 && tsfrenderer) { mt32_gain[cmd_ch & 0x0F] = mt32_program_gain(program); mt32_set_volume(cmd_ch & 0x0F); }
                 break;
                case 0xB0:       
               //   PM_INFO("Control Change ch %d %x %x\n", cmd_ch & 0x0F, midi_msg_tx_cache[1],midi_msg_tx_cache[2]);
@@ -430,6 +454,7 @@ void dev_mpu_process_messages()
                    {
                     tsf_channel_midi_control(tsfrenderer, cmd_ch & 0x0F, midi_msg_tx_cache[1], midi_msg_tx_cache[2]);
                     if (mpu_mt32 && midi_msg_tx_cache[1]==121) tsf_channel_set_pitchrange(tsfrenderer, cmd_ch & 0x0F, MT32_BEND_RANGE);
+                    if (mpu_mt32) mt32_set_volume(cmd_ch & 0x0F);
                    }
                 break;
              }
@@ -563,7 +588,11 @@ void dev_mpu_getbuffer(int32_t *buffer, int samples)
      {
       // This rendering code need a buffer 2x bigger than the requested one
       if (pm_tsf_render_short_2x(tsfrenderer, TmpBuffer32))
-          memcpy(buffer, TmpBuffer32, PM_SAMPLES_PER_BUFFER * 4);
+          { memcpy(buffer, TmpBuffer32, PM_SAMPLES_PER_BUFFER * 4); mt32_reverb_left = MT32_REVERB_TAIL; }
+      if (mpu_mt32 && mt32_reverb_left) {
+          mt32_reverb_left--;             // The buffer is clean if no note is playing
+          mpu_reverb_block(&mt32_reverb, (int16_t*) buffer, PM_SAMPLES_PER_BUFFER, mt32_reverb_last);
+         }
      }
 #else
     if (tsfrenderer) tsf_render_short(tsfrenderer, (short int *) buffer, samples, 1);
