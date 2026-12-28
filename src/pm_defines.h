@@ -343,6 +343,7 @@ If not, see <https://www.gnu.org/licenses/>.
 #define BV_Dbg_MInj       PM_DP_RAM[0xF48]                        // DEBUG: mouse aux inject counter
 #define BV_Dbg_2FCnt      PM_DP_RAM[0xF49]                        // DEBUG: INT 2Fh hook hit counter
 #define BV_Dbg_Hooked     PM_DP_RAM[0xF4A]                        // DEBUG: WD_HOOKED snapshot
+#define PC_EXTMEM         (PM_DP_RAM[0xF4C] + 256u * PM_DP_RAM[0xF4D]) // Extended memory of the PC in KB, 0xFFFF : Unknown, 0x5555 : BIOS without it
 
 #define BV_FW_Rev     PM_DP_RAM[30] // PicoMEM Firmware revision
 #define BV_FW_Rev_H   PM_DP_RAM[31] // PicoMEM Firmware revision

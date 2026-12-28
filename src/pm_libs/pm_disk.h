@@ -22,6 +22,8 @@ uint8_t ListImages(uint8_t dtype,uint8_t *ImageNb, FSizeName_t *DiskListPrt);
 uint8_t NewHDDImage();
 uint8_t pm_LoadConfig();  // Load the config file, return false if failed
 bool pm_SaveFloppyConfig(); // Save only the images of the floppy drives
+typedef struct { size_t ofs; const void *data; unsigned size; } pm_cfg_part_t;
+bool pm_SaveConfigParts(const pm_cfg_part_t *part, unsigned nb);  // Change only these parts of PICOMEM.CFG. The SD must be enabled
 bool pm_SaveHddConfig();     // Same, only the hard disk images
 uint8_t pm_SaveConfig();  // Save the config file, return an error if failed
 void    pm_DumpConfig(const char *tag);   // Human-readable dump to UART

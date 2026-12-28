@@ -140,6 +140,14 @@ static FRESULT hdd_open(FIL *f, uint8_t d)        // Next image of this disk
     return f_open(f, p, FA_READ);
 }
 
+bool web_hdd_new_ok(const char *path)
+{
+    if (strncasecmp(path, "/HDD/", 5) != 0) return false;
+    path += 5;
+    size_t n = strlen(path);
+    return n > 4 && n - 4 < sizeof PM_Config->HDD[0].name && strcasecmp(path + n - 4, ".img") == 0 && !strchr(path, '/') && name_ok(path);
+}
+
 web_floppy_res_t web_hdd_set(uint8_t d, const char *path)
 {
     static FIL f;                                 // Too big for the stack
@@ -234,8 +242,11 @@ static FATFS *bk_fs;
 static DWORD bk_clust;
 static uint8_t bk_dirty[WEB_BACKUP_PARTS / 8];
 
+static uint32_t writes[6];                       // Never 0 when the PC uses the image
+
 void web_backup_write(const FIL *f, uint32_t pos)
 {
+    for (int i = 0; i < 6; i++) if (f == (i < 2 ? &FDDfile[i] : &HDDfile[i - 2])) writes[i]++;
     if (f != bk_file) return;
     pos /= WEB_BACKUP_PART;
     bk_dirty[pos / 8] |= (uint8_t)(1u << (pos % 8));
@@ -269,6 +280,16 @@ int web_backup_dirty(int part)
 {
     for (; part < WEB_BACKUP_PARTS; part++) if (bk_dirty[part / 8] & (1u << (part % 8))) return part;
     return -1;
+}
+
+uint32_t web_image_writes(const FIL *f)
+{
+    if (!f->obj.sclust) return 0;
+    for (int i = 0; i < 6; i++) {
+        const FIL *m = mounted(i);
+        if (m && m->obj.fs == f->obj.fs && m->obj.sclust == f->obj.sclust) return writes[i] + 1;
+    }
+    return 0;
 }
 
 bool web_image_maybe(const char *name, FSIZE_t size)

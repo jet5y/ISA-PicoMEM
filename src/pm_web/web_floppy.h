@@ -17,6 +17,7 @@ void web_floppy_name(uint8_t drive, char *text, size_t size);   // Text for the 
 // Hard disk images, used after the next start of the PC. disk : 0 to 3. path : like "/HDD/DOS.IMG", "/" for none.
 // The images used now are not changed
 web_floppy_res_t web_hdd_set(uint8_t disk, const char *path);
+bool web_hdd_new_ok(const char *path);                          // The name of a new image can be used : "/HDD/NAME.IMG"
 bool web_hdd_name(uint8_t disk, bool next, char *text, size_t size);  // Text for the user, now or after a restart. False if there is no disk
 bool web_hdd_changed(uint8_t disk);                             // Another image after the next restart
 void web_hdd_mounted(void);                                     // The PC starts : The images of the configuration are in use
@@ -31,6 +32,7 @@ bool web_backup_is(const FIL *f);                               // The backup of
 void web_backup_part(unsigned part);                            // This part is going to be read
 int  web_backup_dirty(int part);                                // Next part to read again, from this one. -1 : None
 bool web_image_in_use(const FIL *f);                            // Exact, for an open file
+uint32_t web_image_writes(const FIL *f);                        // Changes each time the PC writes to this image
 bool web_file_busy(const FIL *f);                               // Same, with the CD-ROM images and the files opened by DOS
 bool web_folder_busy(const char *path);                         // Contains a mounted image, like "/FLOPPY/GAMES"
 bool web_image_maybe(const char *name, FSIZE_t size);           // Fast check, to not open every file of a folder

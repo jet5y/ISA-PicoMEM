@@ -55,8 +55,8 @@ uint8_t dev_tdy_install(uint16_t baseport)
     if (baseport!=dev_tdy.baseport)
      {
       PM_INFO("Change TDY Port (%x)\n",baseport);
-      SetPortType(dev_tdy.baseport,DEV_NULL,2);
-      SetPortType(baseport,DEV_TANDY,2);
+      DelPortType(DEV_TANDY);
+      SetPortType(baseport,DEV_TANDY,1);
      }
   dev_tdy.baseport=baseport;
   return 0;
@@ -70,8 +70,8 @@ void dev_tdy_remove()
    dev_tdy_disable_mix(); // Disable mixind
    PM_INFO("Remove TDY (%d)\n",dev_tdy.baseport);
 
+   DelPortType(DEV_TANDY);   // Before the delete : Core 1 uses it. Was not freed
    delete tandysound;
-   SetPortType(dev_tdy.baseport,DEV_TANDY,1);
   }  
 }
 

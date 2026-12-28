@@ -12,7 +12,10 @@
 #include "../pm_libs/pm_update.h"
 #include "../pm_libs/pm_uf2.h"
 #include "web_samefile.h"
+#include "web_blank.h"
+#include "../pm_libs/pm_setcfg.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include "lwip/tcp.h"
@@ -36,16 +39,17 @@ extern bool PM_PICO_EnablePSRAM(void);
 #define UP_RING          8192      // Power of 2, more than the TCP window
 #define UP_BLOCK         4096      // Written to the SD at once
 #define UP_TMP           "0:/" WEB_TMP_NAME
+#define MK_STEP          8192u     // New image : sectors reserved in one poll (4 MB)
 #define BK_EMPTY_MS      8         // Backup : max time reading empty blocks in one poll
 
-typedef enum { ST_FREE = 0, ST_HEADERS, ST_START, ST_PAGE, ST_HEAD, ST_LIST, ST_TAIL, ST_FILE, ST_BACKUP, ST_UPLOAD, ST_CHECK, ST_FLUSH } web_state_t;
+typedef enum { ST_FREE = 0, ST_HEADERS, ST_START, ST_PAGE, ST_HEAD, ST_LIST, ST_TAIL, ST_FILE, ST_BACKUP, ST_UPLOAD, ST_MAKE, ST_CHECK, ST_FLUSH } web_state_t;
 
 typedef struct {
     struct tcp_pcb *pcb;
     web_state_t state;
     uint32_t last_ms;              // Last progress
     bool first_line, is_get, bad, authed, auth_sent, dir_open, file_open, list_err;
-    bool is_post, our_page, has_len, eof, bk_send;
+    bool is_post, our_page, has_len, eof, bk_send, part;
     uint16_t line_len;
     bool line_long;
     char line[WEB_LINE_SIZE];
@@ -66,6 +70,8 @@ static web_conn_t conns[WEB_CONNS];
 static web_conn_t *up_owner;
 static FIL up_file;
 static bool up_open;
+static web_blank_t mk;                       // New hard disk image, made with up_file
+static uint32_t mk_size, mk_done;            // Sectors reserved on the SD, sectors written
 static uint32_t up_head, up_tail;
 _Alignas(4) static uint8_t up_ring[UP_RING];
 #if TCP_WND > UP_RING
@@ -167,11 +173,37 @@ static void build_start(web_conn_t *c)
     set_out(c, &o);
 }
 
+// Second part of the head : the folder
+static void build_path(web_conn_t *c, web_out_t *o)
+{
+    c->tail_pos = 0;
+    web_out_html(o, c->path);
+    if (c->path[1]) {                        // Not the root : Link to the parent folder
+        static char up[WEB_PATH_SIZE];       // Not on the stack : 2KB only
+        strcpy(up, c->path);
+        char *e = strrchr(up, '/');
+        if (e == up) e++;
+        *e = 0;
+        web_out_str(o, " &nbsp; <a href=\"/?d=");
+        web_out_url(o, up);
+        web_out_str(o, "\">Up one folder</a>");
+    }
+    web_out_str(o, page_path);
+    c->state = ST_LIST;
+    if (!o->ok) {                            // Path too long. The answer has started : end the page
+        web_out_init(o, c->out, sizeof c->out);
+        web_out_str(o, "</section><p>Folder name too long");
+        c->state = ST_FLUSH;
+    }
+}
+
 static void build_head(web_conn_t *c)
 {
+    static char s[200];                      // Not on the stack : 2KB only
     web_out_t o;
-    char s[24];
     web_out_init(&o, c->out, sizeof c->out);
+    if (c->tail_pos) { build_path(c, &o); set_out(c, &o); return; }
+    c->tail_pos = 1;
     web_out_html(&o, pm_update_result());
     web_out_str(&o, page_result);
     web_out_str(&o, PM_FW_NAME);
@@ -180,6 +212,15 @@ static void build_head(web_conn_t *c)
     web_out_str(&o, s);
     if (!pm_soundcfg_enabled()) web_out_str(&o, "-off");
     web_out_str(&o, page_sound);
+    pm_setcfg_text(false, s, sizeof s);
+    web_out_str(&o, s);
+    web_out_str(&o, " ");
+    pm_setcfg_text(true, s, sizeof s);
+    web_out_str(&o, s);
+    web_out_str(&o, " ");
+    pm_setcfg_map(s, sizeof s);
+    web_out_str(&o, s);
+    web_out_str(&o, page_setup);
     for (uint8_t i = 0; i < 4; i++) {        // A: B: C: D:
         static char disk[128];
         const uint8_t d = i & 1;
@@ -203,23 +244,6 @@ static void build_head(web_conn_t *c)
         web_out_str(&o, "</div>");
     }
     web_out_str(&o, page_drives);
-    web_out_html(&o, c->path);
-    if (c->path[1]) {                        // Not the root : Link to the parent folder
-        static char up[WEB_PATH_SIZE];       // Not on the stack : 2KB only
-        strcpy(up, c->path);
-        char *e = strrchr(up, '/');
-        if (e == up) e++;
-        *e = 0;
-        web_out_str(&o, " &nbsp; <a href=\"/?d=");
-        web_out_url(&o, up);
-        web_out_str(&o, "\">Up one folder</a>");
-    }
-    web_out_str(&o, page_path);
-    if (!o.ok) {                             // Path too long. The answer has started : end the page
-        web_out_init(&o, c->out, sizeof c->out);
-        web_out_str(&o, "\"></section><p>Folder name too long");
-        c->state = ST_FLUSH;
-    } else c->state = ST_LIST;
     set_out(c, &o);
 }
 
@@ -274,7 +298,7 @@ static bool build_file(web_conn_t *c)
 {
     UINT want = c->left < sizeof c->out ? (UINT)c->left : sizeof c->out, got = 0;
     FRESULT fr = FR_NOT_READY;
-    if (web_image_in_use(&c->file)) return false;      // Put in a drive during the download
+    if (!c->part && web_image_in_use(&c->file)) return false;      // Put in a drive during the download
     if (PM_EnableSD()) fr = f_read(&c->file, c->out, want, &got);
     PM_PICO_EnablePSRAM();
     if (fr != FR_OK || got != want) return false;
@@ -371,6 +395,50 @@ static bool build_backup(web_conn_t *c)
     return true;
 }
 
+/* Look inside a disk image : some bytes of the file, also when the PC uses it. Only reading.
+ * GET /?g=<path>&o=<offset>-<length>
+ * X-Writes changes when the PC writes to the image : the page reads again */
+static void start_part(web_conn_t *c, const char *name, const char *part)
+{
+    static FILINFO fi;                       // Too big for the stack
+    char *end, size[24], from[24];
+    unsigned long long pos = strtoull(part, &end, 10), len = 0;
+    bool ok = *part >= '0' && *part <= '9' && *end == '-' && end[1] >= '0' && end[1] <= '9';
+    if (ok) { len = strtoull(end + 1, &end, 10); ok = !*end && len; }
+    FRESULT fr = FR_NOT_READY;
+    if (PM_EnableSD()) {
+        fr = f_stat(name, &fi);
+        // Checked with the real name on the SD, not with the requested one
+        if (fr == FR_OK && ((fi.fattrib & AM_DIR) || web_name_hidden(fi.fname) || web_name_hidden(fi.altname))) fr = FR_NO_FILE;
+        if (fr == FR_OK) fr = f_open(&c->file, name, FA_READ);
+        c->file_open = fr == FR_OK;
+        if (fr == FR_OK) {
+            ok = ok && pos < f_size(&c->file) && len <= f_size(&c->file) - pos;
+            if (ok) fr = f_lseek(&c->file, (FSIZE_t)pos);
+        }
+    }
+    PM_PICO_EnablePSRAM();
+    if (fr != FR_OK && !c->file_open) { reply_error(c, "404 Not Found", "", "The disk image can't be read"); return; }
+    if (fr != FR_OK) { reply_error(c, "503 Service Unavailable", "", "SD card error"); return; }
+    if (!ok) { reply_error(c, "400 Bad Request", "", "Outside of the disk image"); return; }
+    web_out_t o;
+    web_out_init(&o, c->out, sizeof c->out);
+    num_text(size, len);
+    num_text(from, f_size(&c->file));
+    web_out_str(&o, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" SEC_HEADERS "Content-Length: ");
+    web_out_str(&o, size);
+    web_out_str(&o, "\r\nX-Size: ");
+    web_out_str(&o, from);
+    num_text(size, web_image_writes(&c->file));
+    web_out_str(&o, "\r\nX-Writes: ");
+    web_out_str(&o, size);
+    web_out_str(&o, "\r\n\r\n");
+    c->left = len;
+    c->part = true;
+    c->state = ST_FILE;
+    set_out(c, &o);
+}
+
 static char full[WEB_PATH_SIZE + 2];         // Not on the stack : 2KB only
 static void make_full(web_conn_t *c) { strcpy(full, "0:"); strcat(full, c->path); }
 
@@ -441,6 +509,77 @@ static void do_upload(web_conn_t *c)
     reply_fr(c, fr);
 }
 
+/* New hard disk image, partitioned and formatted. POST /?h=<path>&o=<MB>
+ * Made here and not by the browser : it would take minutes to send. In small steps, to not stop the PC commands */
+static void start_make(web_conn_t *c, const char *part)
+{
+    static FILINFO fi;                       // Too big for the stack
+    char *end;
+    unsigned long mb = strtoul(part, &end, 10);
+    if (*part < '0' || *part > '9' || *end || mb < WEB_BLANK_MIN || mb > WEB_BLANK_MAX) { reply_error(c, "400 Bad Request", "", "The size must be from 17 to 504 MB"); return; }
+    if (!web_hdd_new_ok(c->path)) { reply_error(c, "400 Bad Request", "", "This name can't be used: 13 characters maximum before .IMG"); return; }
+    if (up_owner) { reply_error(c, "503 Service Unavailable", "", "Another file is being added, try again later"); return; }
+    FRESULT fr = FR_NOT_READY;
+    if (PM_EnableSD()) {
+        fr = f_stat(full, &fi);
+        if (fr == FR_OK) fr = FR_EXIST;
+        else if (fr == FR_NO_FILE) {
+            fr = f_open(&up_file, UP_TMP, FA_WRITE | FA_CREATE_ALWAYS);
+            up_open = fr == FR_OK;
+        }
+    }
+    PM_PICO_EnablePSRAM();
+    if (fr != FR_OK) { reply_fr(c, fr); return; }
+    up_owner = c;
+    up_head = up_tail = 0;
+    web_blank_init(&mk, (uint32_t)mb, sys_now() * 2654435761u);
+    mk_size = mk_done = 0;
+    c->last_ms = sys_now();
+    c->state = ST_MAKE;
+}
+
+static void do_make(web_conn_t *c)
+{
+    FRESULT fr = FR_NOT_READY;
+    bool end = false;
+    if (PM_EnableSD()) {
+        if (mk_size < mk.total) {            // Reserve the space
+            mk_size = mk.total - mk_size > MK_STEP ? mk_size + MK_STEP : mk.total;
+            fr = f_lseek(&up_file, (FSIZE_t)mk_size * 512);
+            if (fr == FR_OK && f_tell(&up_file) != (FSIZE_t)mk_size * 512) fr = FR_DENIED;   // SD full
+            if (fr == FR_OK && mk_size == mk.total) fr = f_lseek(&up_file, 0);
+        } else if (mk_done < mk.meta) {
+            UINT n = 0, done = 0;
+            for (; n < sizeof c->out && mk_done < mk.meta; n += 512) web_blank_sector(&mk, mk_done++, (uint8_t *)c->out + n);
+            fr = f_write(&up_file, c->out, n, &done);
+            if (fr == FR_OK && done != n) fr = FR_DENIED;
+        } else {
+            make_full(c);
+            end = true;
+            fr = f_close(&up_file);
+            if (fr == FR_OK) fr = f_rename(UP_TMP, full);    // Refused if the name exists
+            if (fr == FR_OK) up_open = false;
+        }
+    }
+    PM_PICO_EnablePSRAM();
+    c->last_ms = sys_now();
+    if (fr != FR_OK || end) reply_fr(c, fr);
+}
+
+static void change_setup(web_conn_t *c)
+{
+    static const struct { const char *status, *text; } t[] = {
+        [ST_CFG_OK]    = { "200 OK", "Saved" },
+        [ST_CFG_BAD]   = { "400 Bad Request", "Not possible" },
+        [ST_CFG_PSRAM] = { "409 Conflict", "The slower RAM of this card does not work: no slower RAM and no EMS" },
+        [ST_CFG_EMS]   = { "409 Conflict", "This EMS address is already used by the PC, choose the other one" },
+        [ST_CFG_PORT]  = { "409 Conflict", "This port is already used by a sound card or another setting" },
+        [ST_CFG_SD]    = { "503 Service Unavailable", "SD card error, or no settings saved yet in the PicoMEM setup menu" },
+    };
+    pm_setcfg_res_t res = pm_setcfg_set(c->path + 1);
+    reply_error(c, t[res].status, "", t[res].text);
+}
+
 static void change_floppy(web_conn_t *c, uint8_t drive)
 {
     static const struct { const char *status, *text; } t[] = {
@@ -489,6 +628,7 @@ static void change_sound(web_conn_t *c)
         [SC_IRQ_PM]  = { "409 Conflict", "This IRQ is used by the PicoMEM itself, choose another one" },
         [SC_IRQ_NET] = { "409 Conflict", "This IRQ is used by the network, choose another one" },
         [SC_START]   = { "409 Conflict", "The sound card can't start: port already used" },
+        [SC_PORT]    = { "409 Conflict", "Two devices would use the same port, choose another port" },
         [SC_SD]      = { "503 Service Unavailable", "Started, but not saved: SD card error" },
     };
     pm_soundcfg_res_t res = pm_soundcfg_set(c->path + 1);
@@ -600,14 +740,14 @@ static void start_response(web_conn_t *c)
     if (c->is_post && !c->our_page) { reply_error(c, "403 Forbidden", "", "Use the PicoMEM page"); return; }
     if (strcmp(c->path, "/") != 0) { reply_error(c, "404 Not Found", "", "Not found"); return; }
     char op = q && q[0] && q[1] == '=' ? q[0] : 0;
-    if (c->is_post && op != 'u' && op != 'm' && op != 'a' && op != 'b' && op != 'x' && op != 'r' && op != 's' && op != 'w' && op != 'k' && op != 'j' && op != 'c' && op != 'e') { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
+    if (c->is_post && op != 'u' && op != 'm' && op != 'a' && op != 'b' && op != 'x' && op != 'r' && op != 's' && op != 'w' && op != 'k' && op != 'j' && op != 'c' && op != 'e' && op != 'h' && op != 'p') { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
     const char *part = "";
-    if (op == 'f' || op == 'd' || op == 'i' || c->is_post) {
+    if (op == 'f' || op == 'd' || op == 'i' || op == 'g' || c->is_post) {
         char *amp = strchr(q, '&');
         if (amp) *amp = 0;
         new_name[0] = 0;
-        if (op == 'i' && amp && strncmp(amp + 1, "o=", 2) == 0) {
-            snprintf(new_name, sizeof new_name, "%.8s", amp + 3);
+        if ((op == 'i' || op == 'g' || op == 'h') && amp && strncmp(amp + 1, "o=", 2) == 0) {
+            snprintf(new_name, sizeof new_name, "%.40s", amp + 3);
             part = new_name;
         }
         if (op == 'r') {                     // "/?r=<path>&n=<new name>"
@@ -625,13 +765,16 @@ static void start_response(web_conn_t *c)
 
     make_full(c);
     if (c->is_post && (op == 'a' || op == 'b')) { change_floppy(c, op == 'b'); return; }
-    if (op == 'i' || (c->is_post && (op == 'k' || op == 'j'))) {
+    if (op == 'i' || op == 'g' || (c->is_post && (op == 'k' || op == 'j'))) {
         if (web_name_hidden(strrchr(c->path, '/') + 1)) reply_error(c, "404 Not Found", "", "File not found");
+          else if (op == 'g') start_part(c, full, part);
           else start_backup(c, op, full, part);
         return;
     }
     if (c->is_post && (op == 'c' || op == 'e')) { change_disk(c, op == 'e'); return; }
     if (c->is_post && op == 's') { change_sound(c); return; }
+    if (c->is_post && op == 'p') { change_setup(c); return; }
+    if (c->is_post && op == 'h') { start_make(c, part); return; }
     if (c->is_post && op == 'w') { start_check(c); return; }
     if (c->is_post) {
         const char *name = strrchr(c->path, '/') + 1;
@@ -909,13 +1052,14 @@ void web_server_poll(void)
     web_conn_t *c = &conns[turn];
     if (c->state == ST_FREE) return;
 
-    if (expired(c->last_ms, c->file_open || c->state == ST_UPLOAD ? WEB_FILE_TIMEOUT_MS : WEB_TIMEOUT_MS)) {
+    if (expired(c->last_ms, c->file_open || c->state == ST_UPLOAD || c->state == ST_MAKE ? WEB_FILE_TIMEOUT_MS : WEB_TIMEOUT_MS)) {
         conn_abort(c);
         return;
     }
     if (c->state == ST_HEADERS) return;
     if (c->state == ST_START) { start_response(c); return; }
     if (c->state == ST_UPLOAD) { do_upload(c); return; }
+    if (c->state == ST_MAKE) { do_make(c); return; }
     if (c->state == ST_CHECK) { do_check(c); return; }
 
     if (c->out_pos == c->out_len && !c->bk_send) {

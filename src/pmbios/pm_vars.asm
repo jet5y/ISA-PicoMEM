@@ -420,6 +420,8 @@ BV_Dbg_Win      DB 0             ; 0xF47  DEBUG: WIN_LOADED snapshot
 BV_Dbg_MInj     DB 0             ; 0xF48  DEBUG: mouse aux inject counter
 BV_Dbg_2FCnt    DB 0             ; 0xF49  DEBUG: INT 2Fh hook hit counter
 BV_Dbg_Hooked   DB 0             ; 0xF4A  DEBUG: WD_HOOKED snapshot
+                DB 0             ; 0xF4B  Free (Word alignment)
+PC_EXTMEM       DW 0xFFFF        ; 0xF4C  Extended memory of the PC in KB, 0xFFFF : Unknown (Read by the web page)
 
 TIMES (VARS_OFFS+4*1024-60)-($-$$) DB 0x55 ; 60 Bytes before Disk : EtherDFS Send buffer Header (Must not be changed/Used)
 

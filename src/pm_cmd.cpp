@@ -151,6 +151,7 @@ extern volatile uint8_t g_fdd_media_changed[2];  // bios_disk.cpp: INT 13h "disk
 #include "dev_sbdsp.h"
 #include "dev_mpu.h"
 #include "pm_libs/pm_soundcfg.h"
+#include "pm_libs/pm_setcfg.h"
 #if USE_GUS
 #include "dev_gus.h"
 #include "gus/gus_dma_dbg.h"   // gus_dma_dbg (DMA-chain instrumentation)
@@ -1058,6 +1059,7 @@ void PM_ExecCMD()
    case CMD_DEV_PreInit :       // CMD: Initialize the devices at the first init phase (RTC)
      PM_INFO(">CMD_DEV_PreInit\n");
      // Add code to initialize devices at the first init phase
+     pm_setcfg_boot();     // Settings changed from the web page, before the BIOS uses them
 
 #if USE_RTC
      PM_RTC_OnOff(PM_Config->UseRTC);

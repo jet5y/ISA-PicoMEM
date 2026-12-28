@@ -2021,6 +2021,43 @@ STR_Int13hError DB ': Int13h Error ',0
 STR_BOOT     DB ': Boot... ',0x0D,0x0A,0
 STR_Int19_NotFirst DB 'Boot failed : Select another image or disable the PicoMEM Boot Code.',0x0D,0x0A,0
 
+; Ask the size of the extended memory to the PC BIOS, for the web page
+; At the boot : The PC has finished to count its memory, and no DOS driver hides it yet
+PM_GetExtMem:
+	PUSH AX
+	PUSH BX
+	PUSH CX
+	PUSH DX
+	PUSH SI
+	PUSH DI
+	PUSH BP
+	PUSH DS
+	PUSH ES
+	XOR AX,AX
+	MOV ES,AX
+	CMP word ES:[15h*4+2],0	; No Int15h : Unknown
+	JE ExtMem_Unknown
+	MOV AX,8800h
+	CLC
+	INT 15h
+	JC ExtMem_Unknown		; PC, XT : Not supported
+	CMP AX,8800h			; Nothing returned
+	JNE ExtMem_Save
+ExtMem_Unknown:
+	MOV AX,0FFFFh
+ExtMem_Save:
+	MOV CS:[PC_EXTMEM],AX
+	POP ES
+	POP DS
+	POP BP
+	POP DI
+	POP SI
+	POP DX
+	POP CX
+	POP BX
+	POP AX
+	RET
+
 PM_Int19h:
 
 ; No Need to save registers, it is "not" a normal Interrupt	
@@ -2054,6 +2091,7 @@ PM_Int19h_skipconfig:
 	
 ; HotKeys (Ctrl+Shift+F2...) always active, without PMINIT. Before DOS, so its keyboard driver calls us
 	CALL PM_InstallIRQ9
+	CALL PM_GetExtMem
 
 ; Neutralize stale SOFTWARE-interrupt vectors from the previous session.
 ; A hot reboot keeps RAM: POST rebuilds only the vectors it owns, so INT
