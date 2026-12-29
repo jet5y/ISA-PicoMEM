@@ -1,11 +1,62 @@
 #include "pico/stdlib.h"
 #include "pico/time.h"       // time_us_64()
+#include "hardware/sync.h"
 #include "dev_mouse.h"
 #include "../pm_defines.h"
 #include "../pm_gvars.h"     // PM_DP_RAM
 #include "../pm_debug.h"     // PM_INFO (diagnostic)
 
 volatile pm_mouse_t pm_mouse;
+
+// --- Movements waiting for the PC ------------------------------------------
+// One entry for each state of the buttons : A click shorter than the time the PC needs is still seen
+#define MOUSE_Q 8
+static struct { int16_t x, y; uint8_t b; } mq[MOUSE_Q];
+static uint8_t mq_first = 0, mq_nb = 0;
+static uint8_t mq_last_b = 0;                    // Buttons of the last movement given to the PC
+
+static int16_t mouse_sum(int a, int b) {
+    a += b;
+    return (int16_t)(a > 2000 ? 2000 : a < -2000 ? -2000 : a);
+}
+
+void pm_mouse_add(int dx, int dy, uint8_t buttons) {
+    uint32_t s = save_and_disable_interrupts();
+    uint8_t last = (uint8_t)((mq_first + mq_nb - 1) % MOUSE_Q);
+    if (!mq_nb || (mq[last].b != buttons && mq_nb < MOUSE_Q)) {
+        last = (uint8_t)((mq_first + mq_nb) % MOUSE_Q);
+        mq[last].x = mq[last].y = 0;
+        mq_nb++;
+    }
+    mq[last].x = mouse_sum(mq[last].x, dx);
+    mq[last].y = mouse_sum(mq[last].y, dy);
+    mq[last].b = buttons;
+    restore_interrupts(s);
+}
+
+bool pm_mouse_take(int8_t *dx, int8_t *dy, uint8_t *buttons) {
+    bool ok = false;
+    uint32_t s = save_and_disable_interrupts();
+    while (mq_nb && !ok) {
+        int x = mq[mq_first].x, y = mq[mq_first].y;
+        x = x > 127 ? 127 : x < -127 ? -127 : x;
+        y = y > 127 ? 127 : y < -127 ? -127 : y;
+        *dx = (int8_t)x; *dy = (int8_t)y; *buttons = mq[mq_first].b;
+        ok = x || y || mq[mq_first].b != mq_last_b;   // Else nothing to say to the PC
+        mq_last_b = mq[mq_first].b;
+        mq[mq_first].x -= x; mq[mq_first].y -= y;
+        if (!mq[mq_first].x && !mq[mq_first].y) { mq_first = (uint8_t)((mq_first + 1) % MOUSE_Q); mq_nb--; }
+    }
+    restore_interrupts(s);
+    return ok;
+}
+
+void pm_mouse_clear(void) {
+    uint32_t s = save_and_disable_interrupts();
+    mq_nb = 0;
+    mq_last_b = 0;
+    restore_interrupts(s);
+}
 
 // --- USB mouse -> PS/2 aux packet builder ---------------------------------
 // A USB mouse streams reports faster than PMBIOS drains the mailbox (18.2 Hz),

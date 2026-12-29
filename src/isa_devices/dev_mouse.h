@@ -14,6 +14,17 @@ typedef struct pm_mouse_t {
 
 extern volatile pm_mouse_t pm_mouse;
 
+// The USB mouse can send more reports than the PC can take : the movements are added, no click is lost
+#ifdef __cplusplus
+extern "C" {
+#endif
+void pm_mouse_add(int dx, int dy, uint8_t buttons);
+bool pm_mouse_take(int8_t *dx, int8_t *dy, uint8_t *buttons);   // Next movement for the PC. false: nothing new
+void pm_mouse_clear(void);
+#ifdef __cplusplus
+}
+#endif
+
 // USB mouse -> PS/2 aux packet path (for Windows / any PS/2-mouse driver).
 // Accumulate deltas + buttons as they arrive, then publish one coalesced PS/2
 // packet into the DPRAM mailbox each tick (when the previous one is consumed).

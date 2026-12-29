@@ -41,7 +41,7 @@ typedef struct sbdsp_t {
     uint16_t dma_interval;           // Interval (in uS) between 2 samples read by the DMA
     uint16_t dma_block_size;         // Block size as sent to the command by the PC
     uint16_t dma_sample_count;       // Number of samples to transfer sent by the PC
-    uint16_t dma_sample_count_rx;    // Count of samples to transfer (When = dma_sample_count, send an interrupt and clear)
+    uint32_t dma_sample_count_rx;    // Count of samples to transfer (When = dma_sample_count, send an interrupt and clear)
     uint16_t dma_xfer_count;         // Number of transfers to do (for 16bit/stereo DMA)
     uint16_t dma_xfer_count_left;    // Number of transfers left to do (for 16bit/stereo DMA)
 

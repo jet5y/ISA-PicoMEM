@@ -171,28 +171,39 @@ PM_ReadHDDList_Home:
 %endif
 ;    CMP byte [ListLoaded],2
 ;	JE PM_HDDLoaded
-	XOR BX,BX               ; Force Read from Home directory
+	XOR BL,BL               ; Force Read from Home directory
+	MOV BH,[SubMenu_Current]
 PM_ReadHDDList_CHDIR:       ; BL: 1 BH: Index to the folder in the table
-	CLI                     ; SD Access : Disable IRQ (Not needed in the BIOS, just for info)
 	MOV AH,CMD_HDD_Getlist
+	CALL PM_ReadImgList
+	JC .Ko
+    MOV [PM_HDDTotal],AL    ; The command return the Nb of image found in a register
+.Ko:
+    RET
+
+; Send a "get the image list" command (AH), BX: parameters
+; Home : BL=0 BH=device (0-1 Floppy, 2-5 Hard disk, 6 CD-ROM : same as SubMenu_Current)
+; Folder change : BL=1 BH=Index in the list
+; Return : CF=0 AL=Nb of images, [L_InUse]=line of the image in use (0 None, FFh not in this list)
+;          CF=1 Fail
+PM_ReadImgList:
+	CLI                     ; SD Access : Disable IRQ (Not needed in the BIOS, just for info)
 	CALL PM_SendCMD
 	CALL PM_WaitCMDEnd      ; !! WARNING, Crash if the Pico command does not end
 	STI
-	JNC CMD_HDD_GetlistOk
+	JNC .Ok
 	CALL PM_GetErrorString
-
 	STC		; Ko
-    RET	
-CMD_HDD_GetlistOk:
-
-    MOV DX,PM_BasePort
-	ADD DX,PORT_PM_CMD_DATAL
+	RET
+.Ok:
+    MOV DX,PM_BasePort+PORT_PM_CMD_DATAH
 	IN AL,DX
-    MOV [PM_HDDTotal],AL    ; The command return the Nb of disk found in a register
-	MOV byte [ListLoaded],2
-PM_HDDLoaded:	
+	MOV [L_InUse],AL
+	DEC DX                  ; PORT_PM_CMD_DATAL
+	IN AL,DX
+	MOV [L_TotalEntry],AL
 	CLC 	; Ok
-    RET
+	RET
 
 ; Load the list of CD images (0:/CDROM, *.iso/*.cue, with folder browsing)
 ; Return : Nb of entries in PM_CDRTotal ; CF=0,Ok CF=1,Fail
@@ -212,25 +223,14 @@ PM_ReadCDRList_Home:
 %endif
 ;    CMP byte [ListLoaded],4
 ;	JE PM_CDRLoaded
-	XOR BX,BX               ; Force read from the CDROM root (BL=0)
+	XOR BL,BL               ; Force Read from Home directory
+	MOV BH,[SubMenu_Current]
 PM_ReadCDRList_CHDIR:       ; BL: 1 BH: Index to the folder in the table
-	CLI                     ; SD Access : Disable IRQ
 	MOV AH,CMD_CD_Getlist
-	CALL PM_SendCMD
-	CALL PM_WaitCMDEnd      ; !! WARNING, Crash if the Pico command does not end
-	STI
-	JNC CMD_CD_GetlistOk
-	CALL PM_GetErrorString
-	STC		; Ko
-    RET
-CMD_CD_GetlistOk:
-    MOV DX,PM_BasePort
-	ADD DX,PORT_PM_CMD_DATAL
-	IN AL,DX
-    MOV [PM_CDRTotal],AL    ; The command returns the Nb of images found
-	MOV byte [ListLoaded],4
-PM_CDRLoaded:
-	CLC 	; Ok
+	CALL PM_ReadImgList
+	JC .Ko
+    MOV [PM_CDRTotal],AL    ; The command return the Nb of image found in a register
+.Ko:
     RET
 
 ; Load the list of FDD
@@ -258,27 +258,14 @@ PM_ReadFDDList_Home:
 	
 ;    CMP byte [ListLoaded],1
 ;	JE PM_FDDLoaded
-	XOR BX,BX               ; Force Read from Home directory
+	XOR BL,BL               ; Force Read from Home directory
+	MOV BH,[SubMenu_Current]
 PM_ReadFDDList_CHDIR:
-	CLI                     ; SD Access : Disable IRQ (Not needed in the BIOS, just for info)
 	MOV AH,CMD_FDD_Getlist
-	CALL PM_SendCMD
-	CALL PM_WaitCMDEnd      ; !! WARNING, Crash if the Pico command does not end
-	STI
-	JNC CMD_FDD_GetlistOk
-	CALL PM_GetErrorString
-
-	STC		; Ko
-    RET	
-CMD_FDD_GetlistOk:
-	
-    MOV DX,PM_BasePort
-	ADD DX,PORT_PM_CMD_DATAL
-	IN AL,DX
-    MOV [PM_FDDTotal],AL   ; The command return the Nb of disk found in a register
-	MOV byte [ListLoaded],1	
-PM_FDDLoaded:	
-	CLC 	; Ok
+	CALL PM_ReadImgList
+	JC .Ko
+    MOV [PM_FDDTotal],AL    ; The command return the Nb of image found in a register
+.Ko:
     RET
 
 PM_Do_FDD_Mount:

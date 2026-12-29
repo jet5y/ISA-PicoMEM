@@ -403,6 +403,15 @@ int pm_disk_report(char *b, int size)
   return n<size ? n : size-1;
 }
 
+// For the web page : 0 if ok, or the number of pieces of an image without map (slow)
+// memory : It could have a map, but there was not enough RAM
+uint32_t pm_disk_slow(uint8_t n, bool *memory)
+{
+  if (n>3 || imageDiskList[n+2]==NULL || HDDfile[n].cltbl || hdd_clmt_need[n]<=2) return 0;
+  *memory=(hdd_clmt_need[n]<=CLMT_MAX_SIZE);
+  return (hdd_clmt_need[n]-2)/2;
+}
+
 static void hdd_fast_seek(uint8_t n, Bit32u *small_table)
 {
   FIL *f=&HDDfile[n];
@@ -929,6 +938,39 @@ uint8_t SelectImage(uint8_t device,uint8_t imageid, FSizeName_t *DiskListPrt)
     }
     return 0;
   }
+
+// Line of the image in use by a device, in the list just built by ListImages (for the BIOS menus)
+// dev: 0-1 Floppy, 2-5 Hard disk, 6 CD-ROM
+// Return 0: no image ("None" line), n: list[n-1] (the image, or the folder it is in), 0xFF: not in this list
+uint8_t pm_disk_in_use(uint8_t dev,const FSizeName_t *list,uint8_t count)
+{
+  const char *name,*path,*cur=image_path;
+  uint8_t vol=0,curvol=g_current_vol;
+  if (dev<2)       { name=PM_Config->FDD[dev].name;   path=PM_Config->FDDPath[dev];   vol=(PM_Config->FDD_Attribute[dev]>>6)&1; }
+  else if (dev<6)  { name=PM_Config->HDD[dev-2].name; path=PM_Config->HDDPath[dev-2]; vol=(PM_Config->HDD_Attribute[dev-2]>>6)&1; }
+  else if (dev==6) { name=PM_Config->CDR.name; path=PM_Config->CDRPath; cur=cd_image_path; curvol=0; }
+  else return 0xFF;
+  if (name[0]==0) return 0;
+
+  bool folder=true;
+  const char *find;
+  size_t len;
+  if (curvol==0xFF)   // List of the volumes: SD, USB (or [SD], [USB])
+    {
+     find=vol ? "USB" : "SD";
+     for (int i=0;i<count;i++) if (strstr(list[i].name,find)) return i+1;
+     return 0xFF;
+    }
+  size_t curlen=strlen(cur);
+  if (vol!=curvol || strnlen(path,64)<curlen || strncasecmp(path,cur,curlen)) return 0xFF;
+  find=path+curlen;
+  len=strnlen(find,64-curlen);
+  if (len==0) { find=name; len=strnlen(name,13); folder=false; }   // The image is in this folder
+     else     { const char *e=(const char *)memchr(find,'/',len); if (e) len=e-find; }
+  for (int i=0;i<count;i++)
+     if ((list[i].size==0xFFFE)==folder && strnlen(list[i].name,14)==len && !strncasecmp(list[i].name,find,len)) return i+1;
+  return 0xFF;
+}
 
 // Build a list of images
 // dtype: 0,Floppy 1,HDD 2 ROM, 3,CD-ROM

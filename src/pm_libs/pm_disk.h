@@ -17,6 +17,7 @@ void    pm_disk_UpdateSearchPath(uint8_t id,FSizeName_t *DiskListPrt);
 void    pm_cd_InitSearchPath();          // CD-ROM folder browse (rooted at 0:/CDROM)
 void    pm_cd_UpdateSearchPath(uint8_t id);
 uint8_t SelectImage(uint8_t device,uint8_t imageid, FSizeName_t *DiskListPrt);
+uint8_t pm_disk_in_use(uint8_t dev,const FSizeName_t *list,uint8_t count);
 uint8_t ListImages(uint8_t dtype,uint8_t *ImageNb, FSizeName_t *DiskListPrt);
 
 uint8_t NewHDDImage();

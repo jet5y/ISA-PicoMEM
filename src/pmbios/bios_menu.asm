@@ -1780,7 +1780,6 @@ BM_ChangeFDDImage:
 	MOV byte [SubMenu_Current],AL 	; Sub menu 0:FDD0 1:FDD1
 	
     MOV byte [Conf_Changed],0
-    MOV byte [ListLoaded],0		; Force to Reload the list
     CALL PM_ReadFDDList_Home
 Change_FDD_LoadListEnd:
 	CMP Byte [PM_FDDTotal],0
@@ -1796,8 +1795,6 @@ ChFDD_TitlePrint:
 
 	MOV Word [SubMenu_Data],BIOS_Sub2Data
     MOV word [L_RectXY],Ch_Change_Drive_XY
-	MOV AL,Byte [PM_FDDTotal]
-    MOV byte [L_TotalEntry],AL
 	MOV byte [PM_L],1		 ; 1 Display Kb
     CALL Do_SelectImageList  ; Select Floppy Disk image from the list
 
@@ -1828,7 +1825,6 @@ BM_ChangeCDImage:
 
 	MOV byte [SubMenu_Current],SUBMENU_CD	; Sub menu 6: CD-ROM
     MOV byte [Conf_Changed],0
-    MOV byte [ListLoaded],0		; Force to Reload the list
     CALL PM_ReadCDRList_Home
 Change_CD_LoadListEnd:
 	CMP Byte [PM_CDRTotal],0
@@ -1838,8 +1834,6 @@ Change_CDImageOk:
 
 	MOV Word [SubMenu_Data],BIOS_Sub2Data
     MOV word [L_RectXY],Ch_Change_Drive_XY
-	MOV AL,Byte [PM_CDRTotal]
-    MOV byte [L_TotalEntry],AL
 	MOV byte [PM_L],0		 ; 0 Display Mb
 	MOV word [RW_Text],STR_ChTitleCDROM
     CALL Do_SelectImageList  ; Select CD-ROM image from the list
@@ -1878,8 +1872,6 @@ SEL_FDD_LoadListEnd:
 SEL_FDDImagesOk:
 
     MOV word [L_RectXY],FDDListRect_XY
-	MOV AL,Byte [PM_FDDTotal]
-    MOV byte [L_TotalEntry],AL	
 	MOV byte [PM_L],1		 ; 1 Display Kb	
     MOV word [RW_Text],0
     CALL Do_SelectImageList  ; Select Floppy Disk image from the list
@@ -1916,8 +1908,6 @@ SEL_HDD_LoadListEnd:
 SEL_HDDImagesOk:
 
     MOV word [L_RectXY],HDDListRect_XY
-	MOV AL,Byte [PM_HDDTotal]
-    MOV byte [L_TotalEntry],AL	
 	MOV byte [PM_L],0		 ; 0 Display Mb
 	MOV word [RW_Text],0
     CALL Do_SelectImageList  ; Select HDD image from the list
@@ -1958,8 +1948,6 @@ SEL_CDR_LoadListEnd:
 SEL_CDRImagesOk:
 
     MOV word [L_RectXY],CDListRect_XY
-	MOV AL,Byte [PM_CDRTotal]
-    MOV byte [L_TotalEntry],AL
 	MOV byte [PM_L],0		 ; 0 Display Mb
 	MOV word [RW_Text],STR_ChTitleCDROM
     CALL Do_SelectImageList  ; Select CD-ROM image from the list
@@ -2351,7 +2339,15 @@ Do_SelectImageList:
 	SHR AL,CL
 	INC AL
 	MOV byte [L_TotalPage],AL	; Total Nb of page is Nb of entry / 16
-	MOV byte [L_CurrentPage],0
+	MOV byte [L_First],1
+; Start with the page of the image in use
+	MOV AL,byte [L_InUse]
+	DEC AL
+	JNS SI_StartPage			; 0 (None) and FFh (not in this list) : first page
+	XOR AL,AL
+SI_StartPage:
+	SHR AL,CL
+	MOV byte [L_CurrentPage],AL
 	
 SI_AnotherPage:
 
@@ -2370,7 +2366,7 @@ SI_Less16InPage:
 ; Print the rectangle
     MOV DX,word [L_RectXY]
 	MOV word [RW_XY],DX
-    MOV byte [RW_DX],21
+    MOV byte [RW_DX],23
 	MOV AH,Byte [L_CurrPageEntry]
 	CMP byte [L_CurrentPage],0
 	JNE PIL_NotAddNone
@@ -2437,7 +2433,39 @@ PIL_NoPrintNone:
     MOV DX,word [L_RectXY]
 	ADD DX,256+1
 	MOV Word [PM_I],DX     ; PM_I : Cursor Position
-	MOV byte [PM_J],0      ; PM_J : Selection Index
+; Put a * at the end of the line of the image in use
+	MOV AL,byte [L_CurrentPage]
+	MOV CL,4
+	SHL AL,CL
+	JZ SI_MarkPage0
+	INC AX                 ; No "None" line in the next pages
+SI_MarkPage0:
+	MOV AH,byte [L_InUse]
+	SUB AH,AL              ; AH : Line in this page
+	MOV AL,0
+	CMP AH,byte [RW_DY]
+	JAE SI_MarkEnd         ; Not in this page
+	CMP byte [L_First],AL
+	JE SI_MarkDraw
+	MOV AL,AH              ; The cursor starts on it
+SI_MarkDraw:
+	PUSH AX
+	ADD DH,AH
+	ADD DL,22
+	MOV BL,BL_G
+	MOV AL,'*'
+	CALL BIOS_Printcharxy
+	MOV DX,word [L_RectXY]
+	ADD DH,byte [RW_DY]
+	ADD DX,256+2
+	CALL BIOS_SetCursorPosDX
+	MOV BL,BK_G
+	MOV SI,STR_InUse
+	CALL BIOS_Printstrc
+	POP AX
+SI_MarkEnd:
+	MOV byte [L_First],0
+	MOV byte [PM_J],AL     ; PM_J : Selection Index
 	MOV AL,[L_CurrPageEntry]
 	CMP byte [L_CurrentPage],0
 	JE PIL_NotRemoveNone
@@ -2550,8 +2578,6 @@ Do_SelectMenu_NextPage:
 	INC AL
 	CMP byte [L_TotalPage],AL
 	JE Do_SelectMenu_Skip
-	printstr_w STR_OK
-	
 	MOV AL,0FEh                ; > Return 0FEh > Next Page
 	RET
 
@@ -2593,32 +2619,18 @@ Copy_ImageParam:
 ; Test if Esc pressed.	
 	CMP AL,0FFh
 	JE CI_Nothing
+	INC BX                 ; BX : Entry size from Do_SelectImageList, 0FFFFh: name too long
+	JZ CI_Nothing
 
-; Put the BIOS Parameter Data Offset in ES:DI
-    CALL Get_SubMenu_DataPtr
-
-; Test if "None" Selected	
-    CMP AL,1
-	JAE CI_NotNone
-; None : Size 0 and First Char 0 for none
-    XOR AX,AX
-	STOSW
-	STOSB
-    JMP CI_Changed
-CI_NotNone:
-    SUB AL,1
-; Not None : Copy the Size/Name to the selected BIOS Parameter Data
-	MOV AH,0
-	MOV CL,4
-	SHL AX,CL  ; *16
-	ADD AX,PCCR_Param  ; PCCR_Param + selection index*16
-    MOV SI,AX
-	CMP Word [SI],0FFFFh  ; 0FFFFh
-	JE CI_Nothing
-    MOV CX,8
-    REP MOVSW          ; Copy 16 Bytes
-
-CI_Changed:    
+; The PicoMEM copy the size and name to the config, and the folder and volume of the image
+; (Copied from here, the folder was not saved: an image in a folder was not found)
+	MOV BL,AL
+	MOV BH,byte [SubMenu_Current]
+	MOV AH,CMD_Image_Select
+	CLI
+	CALL PM_SendCMD
+	CALL PM_WaitCMDEnd
+	STI
     STC
 	RET
 CI_Nothing:
@@ -2653,6 +2665,7 @@ WriteChar_Display_SelectMenuCursor:
 	RET	; Display_SelectMenuCursor End
 
 STR_None DB '      -=None=-      ',0
+STR_InUse DB '* = in use',0
 	
 Print_None:
  	CALL BIOS_SetCursorPosDX

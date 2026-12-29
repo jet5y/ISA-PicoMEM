@@ -290,7 +290,7 @@ cdrom_image_open(cdrom_t *dev, const char *fn)
     for (int i = 0; i < img->tracks_num; i++) {
         printf("[CDR] Track %i: file=%s, start=%" PRIu32 ", attr=%i, form=%i, mode2=%i, sector_size=%i, length=%" PRIu32 "\n",
                i + 1,
-               img->tracks[i].file ? img->tracks[i].file->fn : "(none)",
+               img->tracks[i].file ? "yes" : "(none)",
                img->tracks[i].start,
                img->tracks[i].attr,
                img->tracks[i].form,

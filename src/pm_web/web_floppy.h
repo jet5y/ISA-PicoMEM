@@ -19,6 +19,7 @@ void web_floppy_name(uint8_t drive, char *text, size_t size);   // Text for the 
 web_floppy_res_t web_hdd_set(uint8_t disk, const char *path);
 bool web_hdd_new_ok(const char *path);                          // The name of a new image can be used : "/HDD/NAME.IMG"
 bool web_hdd_name(uint8_t disk, bool next, char *text, size_t size);  // Text for the user, now or after a restart. False if there is no disk
+bool web_hdd_warning(uint8_t disk, char *b, size_t size);      // Why it is slow. false: no problem
 bool web_hdd_changed(uint8_t disk);                             // Another image after the next restart
 void web_hdd_mounted(void);                                     // The PC starts : The images of the configuration are in use
 

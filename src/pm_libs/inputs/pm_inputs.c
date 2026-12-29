@@ -200,10 +200,7 @@ void router_submit_input(const input_event_t* event) {
 
  switch(event->type) {
   case INPUT_TYPE_MOUSE:        
-       pm_mouse.buttons=event->buttons;
-       pm_mouse.x=event->delta_x;
-       pm_mouse.y=event->delta_y;
-       pm_mouse.event=true;
+       pm_mouse_add(event->delta_x,event->delta_y,(uint8_t)event->buttons);
        break;
   case INPUT_TYPE_KEYBOARD:
        // Handle keyboard input (not implemented in this example)

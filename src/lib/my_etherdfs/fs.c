@@ -27,6 +27,7 @@
 #include "pico/stdlib.h"
 #include "f_util.h"
 #include "ff.h"
+#include "diskio.h"
 #include "../pm_debug.h"
 //#include "../pm_gvars.h"
 
@@ -117,6 +118,43 @@ static struct { int fid; bool dirty; uint32_t pos, len; } dfs_c = { -1, false, 0
 _Alignas(4) static uint8_t dfs_buf[DFS_BLOCK];
 static uint8_t dfs_err[MAXFILES];            // A late write failed : Given to DOS by the next command of this file
 
+// Times for the problem report of the web page, since the last report
+static struct { uint32_t nb, us, max; } dfs_t[4];        // 0: Commands, 1: SD writes, 2: SD reads, 3: Space reserved for a file
+static uint32_t dfs_from, dfs_to;                        // Last search of a free cluster
+uint8_t dfs_cmd;                                         // Command in progress
+static uint8_t dfs_slow_cmd;                             // Longest command
+static uint32_t dfs_wait_us, dfs_wait_nb, dfs_last_us;   // Time used by the PC between two commands
+
+static void dfs_time(int i, uint32_t start)
+{
+  const uint32_t t = time_us_32() - start;
+  dfs_t[i].nb++;
+  dfs_t[i].us += t;
+  if (t > dfs_t[i].max) { dfs_t[i].max = t; if (!i) dfs_slow_cmd = dfs_cmd; }
+}
+void dfs_cmd_time(uint32_t start)
+{
+  // More than 100 ms : The PC was doing something else
+  if (dfs_last_us && start - dfs_last_us < 100000) { dfs_wait_us += start - dfs_last_us; dfs_wait_nb++; }
+  dfs_time(0, start);
+  dfs_last_us = time_us_32() | 1;
+}
+int dfs_report(char *b, int size)
+{
+  static const char *const name[4] = { "Shared drive: commands", " SD writes", " SD reads", " Space reserved" };
+  int n = 0;
+  if (!dfs_t[0].nb) return 0;
+  for (int i=0;i<4 && n<size;i++)
+    n += snprintf(b+n, size-n, "%s %lu, total %lu ms, longest %lu us\n", name[i], (unsigned long)dfs_t[i].nb,
+                  (unsigned long)(dfs_t[i].us/1000), (unsigned long)dfs_t[i].max);
+  if (n < size) n += snprintf(b+n, size-n, " Longest command: %02X. PC between commands: %lu ms (%lu)\n", dfs_slow_cmd, (unsigned long)(dfs_wait_us/1000), (unsigned long)dfs_wait_nb);
+  if (dfs_to && n < size) n += snprintf(b+n, size-n, " Free space searched from %08lX, found at %08lX\n", (unsigned long)dfs_from, (unsigned long)dfs_to);
+  dfs_to = 0;
+  memset(dfs_t, 0, sizeof dfs_t);
+  dfs_wait_us = dfs_wait_nb = 0;
+  return n < size ? n : size-1;
+}
+
 // Write the block to the SD, already enabled
 static FRESULT dfs_flush(void)
 {
@@ -125,12 +163,48 @@ static FRESULT dfs_flush(void)
   UINT bw = 0;
   FRESULT fr = f_tell(fd) == dfs_c.pos ? FR_OK : f_lseek(fd, dfs_c.pos);
   if (fr == FR_OK && f_tell(fd) != dfs_c.pos) fr = FR_DENIED;
+  const uint32_t t0 = time_us_32();
   if (fr == FR_OK) fr = f_write(fd, dfs_buf, dfs_c.len, &bw);
+  dfs_time(1, t0);
   if (fr == FR_OK && bw != dfs_c.len) fr = FR_DENIED;
   if (fr != FR_OK) dfs_err[dfs_c.fid] = (uint8_t)fr;
   dfs_c.dirty = false;
   dfs_c.fid = -1;
   return fr;
+}
+
+// FatFs looks for a free cluster one FAT sector at a time : 4.5 seconds when it is far (Big card, a lot of files).
+// The search is done here by blocks, and FatFs is told where to start. FAT32 only (exFAT has a small bitmap)
+static void dfs_find_free(FATFS *fs)
+{
+  if (fs->fs_type != FS_FAT32 || fs->free_clst == 0) return;
+  uint32_t n = fs->last_clst;
+  if (n < 1 || n >= fs->n_fatent) n = 1;
+  if (++n >= fs->n_fatent) n = 2;
+  if (fs->winsect == fs->fatbase + n/128 && !(((const uint32_t *)fs->win)[n%128] & 0x0FFFFFFF)) return;   // The next one is free
+  if (dfs_flush() != FR_OK) return;
+  dfs_c.fid = -1;                                         // dfs_buf is used here
+  const uint32_t from = fs->last_clst, *e = (const uint32_t *)dfs_buf;
+  for (uint32_t left = fs->n_fatent - 2; left; )
+  {
+    const uint32_t base = n & ~127u;
+    const LBA_t s = fs->fatbase + base/128;
+    uint32_t cnt = fs->n_fatent - base;
+    if (cnt > DFS_BLOCK/4) cnt = DFS_BLOCK/4;
+    const uint32_t sec = (cnt + 127)/128;
+    if (disk_read(fs->pdrv, dfs_buf, s, sec) != RES_OK) return;    // FatFs will try, and give the error
+    if (fs->winsect >= s && fs->winsect < s + sec) memcpy(dfs_buf + (fs->winsect - s)*512, fs->win, 512);  // Maybe not yet written
+    for (uint32_t i = n - base; i < cnt && left; i++, left--)
+      if (!(e[i] & 0x0FFFFFFF))
+      {
+        fs->last_clst = base + i - 1;
+        if (!dfs_to || base + i - from > dfs_to - dfs_from) { dfs_from = from; dfs_to = base + i; }
+        return;
+      }
+    n = base + cnt;
+    if (n >= fs->n_fatent) n = 2;
+  }
+  fs->free_clst = 0;                                      // Full : FatFs does not search again
 }
 
 static FRESULT dfs_late_error(int fid)
@@ -501,6 +575,33 @@ int createfile(struct fileprops *f, char *d, char *fn, unsigned char attr) {
 #endif  
 }
 
+// Count the free clusters of a FAT32 card when they are not known: FatFs reads the FAT one sector
+// at a time (seconds with a big card), here by blocks. FatFs then keeps the number up to date.
+static void dfs_count_free(const char *path)
+{
+  DIR d;
+  if (f_opendir(&d, path) != FR_OK) return;
+  FATFS *fs = d.obj.fs;
+  f_closedir(&d);
+  if (fs->fs_type != FS_FAT32 || fs->free_clst <= fs->n_fatent - 2) return;
+  dfs_flush();
+  dfs_c.fid = -1;                                         // dfs_buf is used here
+  if (fs->free_clst <= fs->n_fatent - 2) return;
+  uint32_t left = fs->n_fatent, nfree = 0;
+  for (LBA_t s = fs->fatbase; left; )
+  {
+    const uint32_t nb = left < DFS_BLOCK/4 ? left : DFS_BLOCK/4, sec = (nb*4 + 511)/512;
+    if (disk_read(fs->pdrv, dfs_buf, s, sec) != RES_OK) return;   // f_getfree will try, and give the error
+    if (fs->winsect >= s && fs->winsect < s + sec) memcpy(dfs_buf + (fs->winsect - s)*512, fs->win, 512);  // Maybe not yet written
+    const uint32_t *e = (const uint32_t *)dfs_buf;
+    for (uint32_t i=0;i<nb;i++) nfree += (e[i] & 0x0FFFFFFF) == 0;
+    s += sec;
+    left -= nb;
+  }
+  fs->free_clst = nfree;
+  fs->fsi_flag |= 1;                                      // To write in the FSInfo sector
+}
+
 /* returns disks total size, in bytes, or 0 on error. also sets dfree to the
  * amount of available bytes */
 unsigned long long diskinfo(char *path, unsigned long long *dfree) {
@@ -509,6 +610,7 @@ unsigned long long diskinfo(char *path, unsigned long long *dfree) {
 
   /* Get volume information and free clusters of drive */
    PM_EnableSD();
+   dfs_count_free(path);
    FRESULT fr = f_getfree(path, &fre_clust, &fs);
    PM_PICO_EnablePSRAM();
    *dfree = 0;
@@ -799,7 +901,9 @@ int readfile(unsigned char *buff, uint8_t fid, uint32_t offset, uint16_t len) {
     dfs_c.fid = -1;
     if (fr != FR_OK || at >= f_size(fd)) break;
     fr = f_lseek(fd, at - at % DFS_BLOCK);
+    const uint32_t t0 = time_us_32();
     if (fr == FR_OK) fr = f_read(fd, dfs_buf, DFS_BLOCK, &got);
+    dfs_time(2, t0);
     if (fr != FR_OK || got <= at % DFS_BLOCK) break;
     dfs_c.fid = fid; dfs_c.pos = at - at % DFS_BLOCK; dfs_c.len = got;
   }
@@ -849,7 +953,10 @@ long writefile(unsigned char *buff, unsigned short fid, unsigned long offset, un
       else if (end < offset) fr = FR_DENIED;                    // 4 GB
       else if (end > have) {                                    // Reserve the space now : the SD can be full
         const FSIZE_t was = f_size(fd);
+        const uint32_t t0 = time_us_32();
+        dfs_find_free(fd->obj.fs);
         fr = f_lseek(fd, end);
+        dfs_time(3, t0);
         if (fr == FR_OK && f_tell(fd) != end) {                 // Write what is possible, as before
           const FSIZE_t room = f_tell(fd);
           len = room > offset ? (unsigned short)(room - offset) : 0;

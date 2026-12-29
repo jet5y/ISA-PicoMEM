@@ -275,7 +275,8 @@ static uint32_t __not_in_flash_func(DSP_DMA_EventHandler)(Bitu val) {
     }
 
     current_interval = sbdsp.dma_interval+sbdsp.timer_delta;
-    total_ticks = (uint32_t)sbdsp.dma_sample_count * (sbdsp.adpcm_codes_per_byte ? sbdsp.adpcm_codes_per_byte : 1);
+    // One tick for each sample, minus 1 : with ADPCM, all the samples of the last byte are played
+    total_ticks = ((uint32_t)sbdsp.dma_sample_count + 1) * (sbdsp.adpcm_codes_per_byte ? sbdsp.adpcm_codes_per_byte : 1) - 1;
 
     DBG_OFF_1();
     if(sbdsp.dma_sample_count_rx <= total_ticks) {
@@ -343,12 +344,14 @@ static uint32_t __not_in_flash_func(DSP_DAC_EventHandler)(Bitu val) {
 }
 
 // Send an IRQ after some time, for "Tinny" DMA transfer simulation
+// Also for the recording commands : There is no input, only the IRQ of each block is sent
+static volatile uint32_t adc_block_us=0;   // Auto-init recording : time of one block. 0: One IRQ only
 static uint32_t DSP_DMA_IRQ_EventHandler(Bitu val) {
   DBG_ON_IRQ_SB();
   bus_irq_raise(IRQ_R_AUDIO,sbdsp.irq,true);
   //sbdsp.mainloop_action=DSP_MLC_SENDIRQ;
   //PM_INFO("SB IRQ ");
-  return 0;
+  return adc_block_us;
 }
 static PIC_TimerEvent DSP_DMA_IRQ_Event = {
     .handler = DSP_DMA_IRQ_EventHandler,
@@ -490,11 +493,28 @@ static PIC_TimerEvent DSP_E2_Event = {
 };
 #endif
 
+static bool    midi_uart=false;    // Commands 34h to 37h : All the bytes are MIDI data, until a DSP reset
+static uint8_t cmd_lo;             // First byte of a length. Not in sbdsp.dma_sample_count : A transfer can be in progress
+
+static void sbdsp_start_adc(bool autoinit, uint16_t size) {
+    const uint32_t us=sbdsp.dma_interval*((uint32_t)size+1);
+    PIC_RemoveEvent(&DSP_DMA_IRQ_Event);
+    adc_block_us=autoinit ? us : 0;
+    PIC_AddEvent(&DSP_DMA_IRQ_Event,us,0);
+}
+
 void sbdsp_process(void) {
     if(sbdsp.reset_state) return;
     sbdsp.dsp_busy=1;
 
     if(sbdsp.dav_dsp) {
+        if(midi_uart) {            // Not commands : 90h (a note) would start a transfer
+            sbdsp.dav_dsp=0;
+            sbdsp.dsp_busy=0;
+            return;
+        }
+        // The version was not read by the PC, and it sends another command : don't wait for ever
+        if(sbdsp.current_command==DSP_VERSION) sbdsp.current_command=0;
         if(!sbdsp.current_command) {
             sbdsp.current_command = sbdsp.inbox;
             sbdsp.current_command_index=0;
@@ -504,8 +524,10 @@ void sbdsp_process(void) {
 
     switch(sbdsp.current_command) {
 
-        case DSP_DMA_PAUSE:               // 1.xx+ : DMA Pause  > To add : Insert silences
+        case DSP_DMA_PAUSE: {             // 1.xx+ : DMA Pause  > To add : Insert silences
             sbdsp.current_command=0;
+            const bool resumable=sbdsp.dma_enabled || sbdsp.mode==MODE_DMA_PAUSE;
+            if (adc_block_us) PIC_RemoveEvent(&DSP_DMA_IRQ_Event);
             sbdsp_dma_disable();
 #if USE_HWDMA
             critical_section_enter_blocking(&dma_lock);
@@ -517,15 +539,21 @@ void sbdsp_process(void) {
             dma_paused=true;
             critical_section_exit(&dma_lock);
 #endif
-            sbdsp.mode= MODE_DMA_PAUSE; // Set the mode to DMA_PAUSE
+            // Nothing was playing : A resume must not start the previous transfer again
+            if (resumable) sbdsp.mode= MODE_DMA_PAUSE; // Set the mode to DMA_PAUSE
             //PM_INFO("DMA PAUSE\n");
             break;
+        }
 
         case DSP_DMA_RESUME:              // 1.xx+ : DMA Resume
             if (sbdsp.mode==MODE_DMA_PAUSE) {
               dma_paused=false;
               sbdsp_dma_enable();
              } //else PM_INFO("!R");
+            if (adc_block_us) {
+              PIC_RemoveEvent(&DSP_DMA_IRQ_Event);
+              PIC_AddEvent(&DSP_DMA_IRQ_Event,adc_block_us,0);
+            }
             sbdsp.current_command=0;
             //PM_INFO("DMA RESUME\n");
             break;
@@ -533,6 +561,7 @@ void sbdsp_process(void) {
         case DSP_DMA_EXIT_AUTO8:       // 2.00+ : Exit Autoinit mode 8-bit
             sbdsp.current_command=0;
             sbdsp.autoinit=false;
+            adc_block_us=0;            // Stops after the block in progress
             //PM_INFO("EXIT AUTO\n");
             break;
 
@@ -542,6 +571,49 @@ void sbdsp_process(void) {
             sbdsp.dav_dsp=0;
             sbdsp.current_command=0;
             sbdsp_start_pcm_dma(true, sbdsp.dma_block_size, DSP_DMA_8U);
+            break;
+
+        case 0x1F:               // 2.00+ :ADPCM 2 bit, Auto, with reference
+        case 0x7D:               // 2.00+ :ADPCM 4 bit, Auto, with reference
+        case DSP_DMA_ADPCM: {    // 2.00+ :ADPCM 2.6 bit, Auto, with reference (7Fh)
+            const uint8_t mode = sbdsp.current_command==0x1F ? DSP_DMA_2 : sbdsp.current_command==0x7D ? DSP_DMA_4 : DSP_DMA_3;
+            sbdsp.current_command=0;
+            sbdsp.adpcm_need_ref=true;
+            sbdsp.adpcm_scale=0;
+            sbdsp_start_pcm_dma(true, sbdsp.dma_block_size, mode);
+            break;
+        }
+
+        case 0x2C:                 // 2.00+ :8-bit DMA PCM Input, Auto
+        case DSP_DMA_HS_AUTO_IN:   // 2.01+ :Same, High Speed
+        case DSP_DMA_HS_SINGLE_IN: // 2.01+ :8-bit DMA PCM Input, Single, High Speed
+            sbdsp_start_adc(sbdsp.current_command!=DSP_DMA_HS_SINGLE_IN, sbdsp.dma_block_size);
+            sbdsp.current_command=0;
+            break;
+
+        case 0x34:                 // 2.00+ :MIDI UART modes
+        case 0x35:
+        case 0x36:
+        case 0x37:
+            sbdsp.current_command=0;
+            midi_uart=true;
+            break;
+
+        case DSP_MIDI_WRITE_POLL:       // One byte of MIDI data (No MIDI port : ignored)
+        case DSP_SET_DAC_SAMPLE_RATE:   // 4.xx : Two bytes, ignored
+        case DSP_SET_ADC_SAMPLE_RATE:
+            if(sbdsp.dav_dsp) {
+                if(sbdsp.current_command_index>=1) {
+                    sbdsp.dav_dsp=0;
+                    if(sbdsp.current_command_index==(sbdsp.current_command==DSP_MIDI_WRITE_POLL ? 1 : 2)) sbdsp.current_command=0;
+                }
+                sbdsp.current_command_index++;
+            }
+            break;
+
+        case 0xF8:                 // Undocumented : Answers 0
+            sbdsp.current_command=0;
+            sbdsp_output(0);
             break;
 
         case DSP_SET_TIME_CONSTANT: // 1.xx+ :Set digitized sound transfer constant
@@ -598,13 +670,13 @@ void sbdsp_process(void) {
         case DSP_DMA_SINGLE2:
             if(sbdsp.dav_dsp) {
                 if(sbdsp.current_command_index==1) {
-                    sbdsp.dma_sample_count = sbdsp.inbox;
+                    cmd_lo = sbdsp.inbox;
                     sbdsp.dav_dsp=0;
                 }
                 else if(sbdsp.current_command_index==2) {
                     sbdsp.dav_dsp=0;
                     sbdsp.current_command=0;
-                    sbdsp.dma_sample_count += (sbdsp.inbox << 8);
+                    sbdsp.dma_sample_count = cmd_lo | (sbdsp.inbox << 8);
                     PM_INFO("DMA_SINGLE %u\n",sbdsp.dma_sample_count);
 #if USE_HWDMA
                    sbdsp_start_pcm_dma(false, sbdsp.dma_sample_count, DSP_DMA_8U);
@@ -623,15 +695,15 @@ void sbdsp_process(void) {
         case DSP_DMA_ADC:          // 1.xx+ :8-bit DMA PCM Input, Single (Used by Windows 3.11 driver install)
             if(sbdsp.dav_dsp) {
                 if(sbdsp.current_command_index==1) {
-                    sbdsp.dma_sample_count = sbdsp.inbox;
+                    cmd_lo = sbdsp.inbox;
                     sbdsp.dav_dsp=0;
                 }
                 else if(sbdsp.current_command_index==2) {
                     sbdsp.dav_dsp=0;
                     sbdsp.current_command=0;
-                    sbdsp.dma_sample_count += (sbdsp.inbox << 8);
+                    sbdsp.dma_sample_count = cmd_lo | (sbdsp.inbox << 8);
                     PM_INFO("DMA_ADC_SINGLE %u\n",sbdsp.dma_sample_count);
-                    PIC_AddEvent(&DSP_DMA_IRQ_Event,sbdsp.dma_interval*(sbdsp.dma_sample_count+1),0);  // Send an IRQ with no DMA transfer (fake)
+                    sbdsp_start_adc(false,sbdsp.dma_sample_count);  // Send an IRQ with no DMA transfer (fake)
                 }
                 sbdsp.current_command_index++;
             }
@@ -642,14 +714,14 @@ void sbdsp_process(void) {
         case DSP_DMA_ADPCM_2:
             if(sbdsp.dav_dsp) {
                 if(sbdsp.current_command_index==1) {
-                    sbdsp.dma_sample_count = sbdsp.inbox;
+                    cmd_lo = sbdsp.inbox;
                     sbdsp.dav_dsp=0;
                 }
                 else if(sbdsp.current_command_index==2) {
                     PM_INFO("DMA_ADPCM_2 %u\n",sbdsp.dma_sample_count);
                     sbdsp.dav_dsp=0;
                     sbdsp.current_command=0;
-                    sbdsp.dma_sample_count += (sbdsp.inbox << 8);
+                    sbdsp.dma_sample_count = cmd_lo | (sbdsp.inbox << 8);
                     sbdsp.adpcm_need_ref = sbdsp.adpcm_ref;
                     if(sbdsp.adpcm_ref) sbdsp.adpcm_scale = 0;
                     sbdsp.adpcm_ref = false;
@@ -665,14 +737,14 @@ void sbdsp_process(void) {
         case DSP_DMA_ADPCM_4:     // ! 1.xx+ :8-bit DMA ADPCM 2 bit Output, Single
             if(sbdsp.dav_dsp) {
                 if(sbdsp.current_command_index==1) {
-                    sbdsp.dma_sample_count = sbdsp.inbox;
+                    cmd_lo = sbdsp.inbox;
                     sbdsp.dav_dsp=0;
                 }
                 else if(sbdsp.current_command_index==2) {
                     PM_INFO("DMA_ADPCM_4 %u\n",sbdsp.dma_sample_count);
                     sbdsp.dav_dsp=0;
                     sbdsp.current_command=0;
-                    sbdsp.dma_sample_count += (sbdsp.inbox << 8);
+                    sbdsp.dma_sample_count = cmd_lo | (sbdsp.inbox << 8);
                     sbdsp.adpcm_need_ref = sbdsp.adpcm_ref;
                     if(sbdsp.adpcm_ref) sbdsp.adpcm_scale = 0;
                     sbdsp.adpcm_ref = false;
@@ -687,14 +759,14 @@ void sbdsp_process(void) {
         case DSP_DMA_ADPCM_26: // LENGTH = (SAMPLES-1 + 2)/3
             if(sbdsp.dav_dsp) {
                 if(sbdsp.current_command_index==1) {
-                    sbdsp.dma_sample_count = sbdsp.inbox;
+                    cmd_lo = sbdsp.inbox;
                     sbdsp.dav_dsp=0;
                 }
                 else if(sbdsp.current_command_index==2) {
                     PM_INFO("DMA_ADPCM_26 %u\n",sbdsp.dma_sample_count);
                     sbdsp.dav_dsp=0;
                     sbdsp.current_command=0;
-                    sbdsp.dma_sample_count += (sbdsp.inbox << 8);
+                    sbdsp.dma_sample_count = cmd_lo | (sbdsp.inbox << 8);
                     sbdsp.adpcm_need_ref = sbdsp.adpcm_ref;
                     if(sbdsp.adpcm_ref) sbdsp.adpcm_scale = 0;
                     sbdsp.adpcm_ref = false;
@@ -824,7 +896,9 @@ void sbdsp_process(void) {
                     // Tyrian Crash if printf here
                     //PM_INFO("SB Pause:%u\n\r",sbdsp.dac_pause_duration);                    
                     // When the specified duration elapses, the DSP generates an interrupt.
-                    PIC_AddEvent(&DSP_DAC_Resume_event, sbdsp.dma_interval * sbdsp.dac_pause_duration, 0);         
+                    // The duration is sent less 1. With 0, there was no interrupt
+                    PIC_RemoveEvent(&DSP_DAC_Resume_event);
+                    PIC_AddEvent(&DSP_DAC_Resume_event, sbdsp.dma_interval * ((uint32_t)sbdsp.dac_pause_duration + 1), 0);
                 }
                 sbdsp.current_command_index++;
             }
@@ -859,9 +933,9 @@ void sbdsp_process(void) {
 }
 
 static uint32_t DSP_Reset_EventHandler(Bitu val) {
-    sbdsp.reset_state=0;
     sbdsp.outbox = 0xAA;
-    sbdsp.dav_pc=1;
+    sbdsp.dav_dsp=0;             // A byte sent during the reset is not a command
+    midi_uart=false;
     sbdsp.current_command=0;
     sbdsp.current_command_index=0;
 
@@ -885,6 +959,9 @@ static uint32_t DSP_Reset_EventHandler(Bitu val) {
 //    sbdsp.dma_done = false;
     sbdsp.dac_resume_pending = false;
     sbdsp.mode=MODE_NONE;
+    __dmb();
+    sbdsp.reset_state=0;         // Last : The PC can send a command as soon as it sees the answer
+    sbdsp.dav_pc=1;
     return 0;
 }
 static PIC_TimerEvent DSP_Reset_Event = {
@@ -898,6 +975,9 @@ static __force_inline void sbdsp_reset(uint8_t value) {
         case 1:
             PM_INFO("SB>RST ");
             PIC_RemoveEvent(&DSP_Reset_Event);
+            PIC_RemoveEvent(&DSP_DMA_IRQ_Event);      // No interrupt from before the reset
+            PIC_RemoveEvent(&DSP_DAC_Resume_event);
+            adc_block_us=0;
             sbdsp.autoinit=false;
             sbdsp_dma_disable();
 #if USE_HWDMA

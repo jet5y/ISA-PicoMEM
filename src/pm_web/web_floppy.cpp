@@ -33,6 +33,19 @@ extern uint32_t PM_DiskLED_LastUs, PCC_API_STATUS;
 extern uint32_t PM_Int13h_Nb, PM_Int13h_MaxUs;
 extern uint64_t PM_Int13h_TotalUs;
 int pm_disk_report(char *b, int size);
+extern "C" int dfs_report(char *b, int size);
+uint32_t pm_disk_slow(uint8_t n, bool *memory);
+
+// Text of the main page about a hard disk image without map. false: no problem
+bool web_hdd_warning(uint8_t d, char *b, size_t size)
+{
+    bool memory = false;
+    uint32_t nb = pm_disk_slow(d, &memory);
+    if (!nb) return false;
+    if (memory) snprintf(b, size, "SLOW NOW: not enough memory on the PicoMEM. Eject the CD, then restart the PC");
+      else snprintf(b, size, "SLOW: this image is in %lu pieces on the card. Duplicate it, then use the copy", (unsigned long)nb);
+    return true;
+}
 
 int web_report(char *b, int size)
 {
@@ -43,6 +56,7 @@ int web_report(char *b, int size)
                   (unsigned long)(PM_Int13h_Nb ? PM_Int13h_TotalUs / PM_Int13h_Nb : 0), (unsigned long)PM_Int13h_MaxUs);
     PM_Int13h_Nb = 0; PM_Int13h_MaxUs = 0; PM_Int13h_TotalUs = 0;     // Since the last report
     n += pm_disk_report(b + n, size - n);
+    n += dfs_report(b + n, size - n);
     if (dev_cdr_installed()) n += mke_report(b + n, size - n);
     return n;
 }

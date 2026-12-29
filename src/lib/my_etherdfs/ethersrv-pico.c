@@ -300,6 +300,7 @@ static int process(unsigned char *reqbuff) {
   if (query != AL_WRITEFIL && reqbufflen > (query == AL_RENAME ? 300 : 150)) { *ax = 3; return(60); }
   // assume success (hence AX == 0 most of the time)
   *ax = 0;
+  { extern uint8_t dfs_cmd; dfs_cmd = query; }   // For the times of the problem report
   // let's look at the exact query
   PM_INFO("Got query: %02Xh, root %s len%d\n", query, root,reqbufflen);
 

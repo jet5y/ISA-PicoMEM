@@ -310,6 +310,7 @@ volatile uint8_t  g_c0_cmd      __attribute__((section(".uninitialized_data")));
 
 bool USB_Host_Enabled=false;	// True if USB Host mode is enabled
 bool MOUSE_Enabled=false;
+extern "C" void dfs_cmd_time(uint32_t start);   // fs.c
 bool KEYB_Enabled=false;
 
 // Serial Output variables
@@ -2010,9 +2011,11 @@ void PM_ExecCMD()
 watchdog_disable();
 #endif
       uint8_t nb;
+      static uint8_t list_dev;    // Device the list is for, sent by the BIOS with the first request
       //PM_INFO("GetDirList: %d %d\n",PM_CmdDataL, PM_CmdDataH);
       if (PM_CmdDataL==0) 
          { // Get the list from Home folder
+          list_dev=PM_CmdDataH;
           pm_disk_InitSearchPath();
          }
         else
@@ -2021,6 +2024,7 @@ watchdog_disable();
            pm_disk_UpdateSearchPath(PM_CmdDataH, (FSizeName_t *) &PCCR_Param);
          }
       PM_CmdDataL=ListImages(1,&nb,(FSizeName_t *) &PCCR_Param);
+      PM_CmdDataH=pm_disk_in_use(list_dev,(FSizeName_t *) &PCCR_Param,PM_CmdDataL);
       PM_PICO_EnablePSRAM();    // Re enable the PSRAM for the Memory emulation
       PM_Status=STAT_READY;    
 #if CORE0_WATCHDOG
@@ -2034,6 +2038,7 @@ watchdog_disable();
 #endif   
       if (PM_CmdDataL==0) 
          { // Get the list from Home folder
+          list_dev=PM_CmdDataH;
           pm_disk_InitSearchPath();
          }
         else
@@ -2042,6 +2047,7 @@ watchdog_disable();
            pm_disk_UpdateSearchPath(PM_CmdDataH, (FSizeName_t *) &PCCR_Param);
          }
       PM_CmdDataL=ListImages(0,&nb,(FSizeName_t *) &PCCR_Param);
+      PM_CmdDataH=pm_disk_in_use(list_dev,(FSizeName_t *) &PCCR_Param,PM_CmdDataL);
       PM_PICO_EnablePSRAM();    // Re enable the PSRAM for the Memory emulation
       PM_Status=STAT_READY;
 #if CORE0_WATCHDOG
@@ -2055,6 +2061,7 @@ watchdog_disable();
 #endif
       if (PM_CmdDataL==0)
          { // Get the list from the CDROM root
+          list_dev=PM_CmdDataH;
           pm_cd_InitSearchPath();
          }
         else
@@ -2063,6 +2070,7 @@ watchdog_disable();
            pm_cd_UpdateSearchPath(PM_CmdDataH);
          }
       PM_CmdDataL=ListImages(3,&nb,(FSizeName_t *) &PCCR_Param);
+      PM_CmdDataH=pm_disk_in_use(list_dev,(FSizeName_t *) &PCCR_Param,PM_CmdDataL);
       PM_PICO_EnablePSRAM();    // Re enable the PSRAM for the Memory emulation
       PM_Status=STAT_READY;
 #if CORE0_WATCHDOG
@@ -2222,7 +2230,14 @@ watchdog_disable();
 
      case CMD_Image_Select :  // CMD: Select an image in the list (PM_CmdDataL: Image NB, PM_CmdDataH : 0-1 FDSD0-1 : 2-6 HDD0-3)
       PM_INFO("[DSK] CMD_Image_Select: %d %d\n",PM_CmdDataH,PM_CmdDataL);
-      SelectImage(PM_CmdDataH, PM_CmdDataL, (FSizeName_t *) &PCCR_Param);
+      {
+       // Only the "USB or SD" bit of the attribute may change: a mounted disk stays active until the next mount
+       uint8_t d=PM_CmdDataH;
+       uint8_t *attr=(d<2) ? &PM_Config->FDD_Attribute[d] : (d<6) ? &PM_Config->HDD_Attribute[d-2] : NULL;
+       uint8_t was=attr ? *attr : 0;
+       SelectImage(d, PM_CmdDataL, (FSizeName_t *) &PCCR_Param);
+       if (attr) *attr=(was & ~0x40) | (*attr & 0x40);
+      }
       PM_Status=STAT_READY;
      break;
 
@@ -2256,10 +2271,13 @@ watchdog_disable();
 
     case CMD_EthDFS_Send :  // EtherDFS packet exchange
        pm_led(1);
-
+       {
+       const uint32_t dfs_t0=time_us_32();
        ethdfs_docmd((uint8_t*)&PM_ETHDFS_BUFF);
 
        PM_PICO_EnablePSRAM();   // Re enable the PSRAM for the Memory emulation (In case it is disabled)
+       dfs_cmd_time(dfs_t0);
+       }
        pm_led(0);
        PM_Status=STAT_READY;
      break;
@@ -2449,6 +2467,34 @@ extern "C" void pm_keyboard_tick(void);
 // collides with the old USB_Host_driver hid_dev.h definition already in scope.
 void pm_mouse_ps2_accumulate(int dx, int dy, uint8_t jp_buttons);
 void pm_mouse_ps2_tick(void);
+extern "C" bool pm_mouse_take(int8_t *dx, int8_t *dy, uint8_t *buttons);
+extern "C" void pm_mouse_clear(void);
+
+#if USE_USBHOST && !BOARD_WM10
+// Send the next mouse movement to the PC, once the BIOS interrupt has read the previous one
+static void pm_mouse_to_pc(void)
+{
+  static uint32_t sent_us=0;
+  if (!MOUSE_Enabled) { pm_mouse_clear(); return; }     // No jump when the driver is loaded
+  const bool requested=(SVAR_IRQ->IRR_list[IRQ_R_MOUSE]!=0);
+  if (requested || (SVAR_IRQ->ISR&(1<<3)))              // 1<<3 : ISR_MASK_MOUSE of the BIOS, it reads the values
+   {
+    if ((time_us_32()-sent_us)<100000) return;
+    // Not taken for a long time (Interrupts disabled) : Ask again, the values are still there
+    sent_us=time_us_32();
+    if (requested) { bus_pm_irq_raise(IRQ_R_MOUSE,1,false); return; }
+    // The bit of the BIOS was left by an interrupt never completed : Go on
+   }
+  int8_t x,y; uint8_t b;
+  if (!pm_mouse_take(&x,&y,&b)) return;
+  SVAR_IRQ->mouse_x=(uint8_t)x;
+  SVAR_IRQ->mouse_y=(uint8_t)y;
+  SVAR_IRQ->mouse_b=b;
+  __dmb();
+  sent_us=time_us_32();
+  bus_pm_irq_raise(IRQ_R_MOUSE,1,false);
+}
+#endif
 
 // Serial-mouse UART worker + report pacing (dev_sermouse.cpp, C linkage).
 extern "C" void dev_sermouse_task(void);
@@ -3177,11 +3223,8 @@ for (;;) {
 #if USE_SERMOUSE
         dev_sermouse_task();    // serial-mouse UART worker + paced reports
 #endif
-        if (pm_mouse.event) {
-            pm_mouse.event = false;
-            int8_t  mdx  = (int8_t)pm_mouse.x;
-            int8_t  mdy  = (int8_t)pm_mouse.y;
-            uint8_t mbtn = pm_mouse.buttons;
+        int8_t mdx, mdy; uint8_t mbtn;
+        if (pm_mouse_take(&mdx, &mdy, &mbtn)) {
             if (MOUSE_Enabled) {
                 // INT 33h (PMMOUSE) pull model: accumulate into shared DPRAM.
                 int16_t nx = (int16_t)(int8_t)SVAR_IRQ->mouse_x + mdx;
@@ -3576,15 +3619,7 @@ if (USB_Host_Enabled)
   // synthesize the held-key auto-repeat here. Cheap no-op when idle.
   pm_keyboard_tick();
 
-  if (pm_mouse.event&&MOUSE_Enabled)
-   {
-    pm_mouse.event=false;
-    SVAR_IRQ->mouse_x=pm_mouse.x;
-    SVAR_IRQ->mouse_y=pm_mouse.y;
-    SVAR_IRQ->mouse_b=pm_mouse.buttons;
-    PM_INFO("Mouse Event : x:%d y:%d b:%d\n",pm_mouse.x,pm_mouse.y,pm_mouse.buttons);
-    bus_pm_irq_raise(IRQ_R_MOUSE,1,false);
-   }
+  pm_mouse_to_pc();
  }
 #endif
 

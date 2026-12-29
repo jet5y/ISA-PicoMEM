@@ -10,6 +10,10 @@ STR_INT13Act DB 'Int13h Active',0
 ;	KB_BUF_HD (1Ah) = "head" next character stored in keyboard buffer
 ;	KB_BUF_TL (1Ch) = "tail" next spot available in keyboard buffer
 
+; The HotKeys screens are executed in the keyboard interrupt, and they read the keyboard : Another HotKey
+; must not open a screen over the first one, or DOS stops the PC ("Internal stack overflow")
+; It is kept, and Esc is sent to the open screen : The new one is opened when the first is closed
+
 PM_Int09h:
 		
 		PUSHF
@@ -32,6 +36,28 @@ PM_Int09h:
 		JZ Int9_end
 		
         MOV AX,word DS:[BX]             ; Read the Key Code
+
+        CMP byte CS:[HotKey_Busy],0
+        JE  Int9_Check
+        CMP AX,CtrlI
+        JNE Int9_NotI
+        MOV AX,CtrlF1                   ; Same screen
+Int9_NotI:
+        OR  AL,AL
+        JNZ Int9_end
+        CMP AH,5Eh                      ; Ctrl+F1
+        JB  Int9_end
+        CMP AH,61h                      ; Ctrl+F4
+        JA  Int9_end
+        MOV word DS:[001Ah],DX
+        CMP AH,CS:[HotKey_Busy]         ; The key of the open screen (Held down) : Nothing to do
+        JE  Int9_end
+        MOV word DS:[001Ah],BX
+        MOV CS:[HotKey_Next],AH
+        MOV word DS:[BX],011Bh          ; Esc, for the open screen
+        JMP Int9_end
+
+Int9_Check:
         
 ;		PUSH AX
 ;        MOV BL,15        ; Attribute
@@ -61,6 +87,7 @@ PM_Int09h:
 
 CSF4_Pressed:		; Change CD-ROM Image
         MOV word DS:[001Ah],DX       ; Clean the Keyboard buffer
+        MOV CS:[HotKey_Busy],AH      ; Screen open
         PUSH SI
         PUSH ES
 		PUSH DI
@@ -74,13 +101,11 @@ CSF4_Pressed:		; Change CD-ROM Image
 
         CALL BM_ChangeCDImage
 
-		POP DX		; Restore Cursor Position
-		MOV AH,02	; Set Cursor position
-		INT 10h
-		JMP PM_Int09h_Skip
+		JMP SkipMountFDD
 
 CSF2F3_Pressed:		; Swap Floppy (AL = A:0 B:1)
         MOV word DS:[001Ah],DX       ; Clean the Keyboard buffer
+        MOV CS:[HotKey_Busy],AH      ; Screen open
         PUSH SI
         PUSH ES
 		PUSH DI
@@ -101,12 +126,14 @@ CSF2F3_Pressed:		; Swap Floppy (AL = A:0 B:1)
 SkipMountFDD:
 
 		POP DX		; Restore Cursor Position
+		MOV BH,PAGE	; BX is changed by the menus and the mount
 		MOV AH,02	; Set Cursor position
 		INT 10h
 		JMP PM_Int09h_Skip
 
 SCI_Pressed:
         MOV word DS:[001Ah],DX       ; Clean the Keyboard buffer
+        MOV CS:[HotKey_Busy],AH      ; Screen open
         PUSH SI
         PUSH ES
 		PUSH DI
@@ -130,11 +157,22 @@ I9_Int13_NotActive:
 
 ; Skip if Int 13h Active		
 PM_Int09h_Skip:
-		
         POP CX
 		POP DI
 		POP ES
 		POP SI
+
+		XOR AX,AX
+		CLI
+		MOV byte CS:[HotKey_Busy],AL
+		XCHG AL,CS:[HotKey_Next]
+		OR AL,AL
+		JZ Int9_end
+		XCHG AH,AL               ; AX : Key code (Scan code, 0)
+		MOV BX,0040h
+		MOV DS,BX
+		MOV DX,DS:[001Ch]        ; To clean the Keyboard buffer
+		JMP Int9_Check
 Int9_end:
 
         POP DS

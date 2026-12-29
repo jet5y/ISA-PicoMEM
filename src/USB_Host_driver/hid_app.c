@@ -289,12 +289,7 @@ static void process_mouse_report(hid_mouse_report_t const * report)
   // Compute the delta with a Divisor, to adjust the Speed
   // Declare a mouse event only if the result value change to reduce the number of IRQ going to the PC
  
-  pm_mouse.buttons=report->buttons;
-//  pm_mouse.x+=report->x;
-//  pm_mouse.y+=report->y;
-  pm_mouse.x=report->x;
-  pm_mouse.y=report->y;
-  pm_mouse.event=true;
+  pm_mouse_add(report->x,report->y,report->buttons);
   
   /*
   pm_mouse.x=(int8_t)(pm_mouse.xl*2/pm_mouse.div);

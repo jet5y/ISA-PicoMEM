@@ -66,7 +66,8 @@ typedef struct track_file_t {
     uint32_t (*get_length)(void *priv);
     void (*close)(void *priv);
 
-    char  fn[128];
+    // Position of the file : FIL without its sector buffer, only one is used (See bin_select)
+    // Only its obj and dir_ fields can be used, by the web page
     FIL *fp;
     void *priv;
     // fast seek cluster link map table

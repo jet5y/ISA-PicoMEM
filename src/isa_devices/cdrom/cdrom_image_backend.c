@@ -84,6 +84,39 @@ static char temp_keyword[64];
 /* #include "pico/stdlib.h" */
 /* extern uint LED_PIN; */
 /* Binary file functions. */
+
+// A disc can have one file for each track, and a file object has a 512 bytes buffer : only one is really used.
+// The others keep their position, without the buffer. Only used by the Core 0
+#include <stddef.h>
+#if FF_FS_TINY
+#define BIN_FP_SIZE sizeof(FIL)
+#else
+#define BIN_FP_SIZE offsetof(FIL, buf)
+#endif
+static FIL           bin_fil;
+static track_file_t *bin_cur;       // The file in bin_fil
+
+static void
+bin_release(void)
+{
+    if (bin_cur != NULL)
+        memcpy(bin_cur->fp, &bin_fil, BIN_FP_SIZE);
+    bin_cur = NULL;
+}
+
+// Return true if the file was changed : f_lseek must be done, it reads the buffer again
+static bool
+bin_select(track_file_t *tf)
+{
+    if (bin_cur == tf)
+        return false;
+    bin_release();
+    memcpy(&bin_fil, tf->fp, BIN_FP_SIZE);
+    bin_fil.sect = 0;               // Nothing in the buffer
+    bin_cur = tf;
+    return true;
+}
+
 static int
 /* bin_read(void *priv, uint8_t *buffer, uint64_t seek, size_t count) */
 bin_read(void *priv, uint8_t *buffer, uint32_t seek, size_t count)
@@ -96,13 +129,13 @@ bin_read(void *priv, uint8_t *buffer, uint32_t seek, size_t count)
 
     // Audio playback reads consecutive batches. Avoid rebuilding the FAT
     // seek path for each batch when the file pointer is already positioned.
-    if (f_tell(tf->fp) != seek) {
-        if (f_lseek(tf->fp, seek) != FR_OK) {
+    if (bin_select(tf) || f_tell(&bin_fil) != seek) {
+        if (f_lseek(&bin_fil, seek) != FR_OK) {
             cdrom_image_backend_log("CDROM: binary_read failed during seek!\n");
             return 0;
         }
     }
-    if (f_read(tf->fp,buffer, count,&bytes_read) != FR_OK || bytes_read != count) {
+    if (f_read(&bin_fil,buffer, count,&bytes_read) != FR_OK || bytes_read != count) {
         cdrom_image_backend_log("CDROM: binary_read failed during read!\n");
         return 0;
     }
@@ -170,13 +203,11 @@ bin_close(void *priv)
     if (tf->fp != NULL) {
         //fclose(tf->fp);
         cdi_opened_replace(tf->fp, NULL);
-        f_close(tf->fp);
+        if (bin_cur == tf)
+            bin_cur = NULL;     // Nothing to write, and no lock : f_close is not needed
         free(tf->fp);
         tf->fp = NULL;
     }
-
-    tf->fn[0] = 0;
-    /* memset(tf->fn, 0x00, sizeof(tf->fn)); */
 
     free(priv);
 }
@@ -186,7 +217,7 @@ bin_init(const char *filename, int *error)
 {
     // A disc with a lot of files : Refuse it, malloc would stop the Pico
     extern bool pm_ram_available(uint32_t size);
-    if (!pm_ram_available(sizeof(track_file_t) + sizeof(FIL) + 4096)) {   // + the list of tracks
+    if (!pm_ram_available(sizeof(track_file_t) + BIN_FP_SIZE + 4096)) {   // + the list of tracks
         *error = 2;
         return NULL;
     }
@@ -199,27 +230,31 @@ bin_init(const char *filename, int *error)
         return NULL;
     }
 
-    memset(tf->fn, 0x00, sizeof(tf->fn));
-    strncpy(tf->fn, filename, sizeof(tf->fn) - 1);
-    //tf->fp = plat_fopen64(tf->fn, "rb");    
-    
-    tf->fp = (FIL *) malloc(sizeof(FIL));
-    FRESULT result = f_open(tf->fp, tf->fn, FA_READ);
-    cdrom_image_backend_log("[CDR][BIN] binary_open(%s) = %08lx, result %d\n", tf->fn, tf->fp, result);
-    FSIZE_t len = f_size(tf->fp);
-    cdrom_image_backend_log("[CDR][BIN] file size: %u\n", len);
+    tf->fp = NULL;
+    bin_release();                  // The shared file object is used to open this one
+    FRESULT result = f_open(&bin_fil, filename, FA_READ);
+    cdrom_image_backend_log("[CDR][BIN] binary_open(%s), result %d\n", filename, result);
 
     if (result == FR_OK) {
         cdrom_image_backend_log("[CDR][BIN] Loaded\n");
         // Set up fast seek for the file (avoids reading the FAT for each seek)
-        tf->fp->cltbl = tf->clmt;
+        bin_fil.cltbl = tf->clmt;
         tf->clmt[0] = SZ_TBL;
-        if (f_lseek(tf->fp, CREATE_LINKMAP) != FR_OK) {
+        if (f_lseek(&bin_fil, CREATE_LINKMAP) != FR_OK) {
             // Size of clmt is too small for the file - it is too fragmented
             // The table is incomplete and not terminated : FatFs must not use it
-            tf->fp->cltbl = NULL;
+            bin_fil.cltbl = NULL;
             cdrom_image_backend_log("File too fragmented for the cluster link map table. Falling back to slow seek\n");
         }
+        // Keep what identifies the file
+        tf->fp = (FIL *) malloc(BIN_FP_SIZE);
+        if (tf->fp == NULL) {
+            free(tf);
+            *error = 2;
+            return NULL;
+        }
+        memcpy(tf->fp, &bin_fil, BIN_FP_SIZE);
+        bin_cur = tf;
         cdi_opened_replace(NULL, tf->fp);
         tf->read       = bin_read;
         tf->get_length = bin_get_length;

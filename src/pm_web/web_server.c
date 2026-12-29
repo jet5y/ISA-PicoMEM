@@ -249,6 +249,11 @@ static void build_head(web_conn_t *c)
                 web_out_html(&o, disk);
                 web_out_str(&o, "</b>");
             }
+            if (web_hdd_warning(d, disk, sizeof disk)) {
+                web_out_str(&o, "<br><b class=t>");
+                web_out_html(&o, disk);
+                web_out_str(&o, "</b>");
+            }
         }
         web_out_str(&o, "</span>");
         if (used && i != 2) web_out_str(&o, i == 0 ? "<button class=e value=a>Eject</button>" : i == 1 ? "<button class=e value=b>Eject</button>" : "<button class=e value=e>Remove</button>");
@@ -1049,7 +1054,7 @@ static void start_response(web_conn_t *c)
         reply_fr(c, mk);
         return;
     }
-    if (op == 'q') { static char rep[1500]; web_report(rep, sizeof rep); reply_error(c, "200 OK", "", rep); return; }
+    if (op == 'q') { static char rep[1900]; web_report(rep, sizeof rep); reply_error(c, "200 OK", "", rep); return; }
     if (op == 'f') { start_file(c, full); return; }
     FRESULT fr = FR_NOT_READY;
     if (PM_EnableSD()) fr = f_opendir(&c->dir, full);

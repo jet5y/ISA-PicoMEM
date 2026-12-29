@@ -340,8 +340,8 @@ WIN_POLL       DB 1      ;// countdown to next INT 2Fh AX=1600h Windows-detect p
 ;// saved interrupt vectors (alongside OldInt13h, OldInt19h, etc.).
 ;// PM_InstallInt9h uses that existing slot to save the chassis BIOS
 ;// INT 9h keyboard ISR. Below is just the rest of our keyboard state:
-USB_KBD_PENDING DB 0     ;// 1 = USB scan code waiting for PM_Int9h
-USB_KBD_SCAN   DB 0      ;// PS/2 set-1 scan code captured from BV_USBKbdScan
+HotKey_Busy    DB 0      ;// Scan code of the HotKey whose screen is open, 0 : None (Was USB_KBD_PENDING, never used)
+HotKey_Next    DB 0      ;// Scan code of a HotKey pressed while a screen is open, 0 : None (Was USB_KBD_SCAN, never used)
 OldIrq3h       DD 0
 OldIrq5h       DD 0
 OldIrq6h       DD 0
@@ -389,6 +389,8 @@ L_TotalPage     DB 0
 L_CurrentPage   DB 0
 L_TotalEntry    DB 0  ;
 L_CurrPageEntry DB 0  ; Number of entry in the active Page
+L_InUse         DB 0  ; Line of the image in use : 0 None, FFh not in this list
+L_First         DB 0  ; 1 : list just opened, the cursor starts on the image in use
 ColorOffset     DW 0  ; Colore profile list Offset
 PCC_TextAttr    DB 0x07  ; BIOS text attribute used by PCC_Do_Printf
 Def_VideoMode   DW 0  ; Save of the default video mode

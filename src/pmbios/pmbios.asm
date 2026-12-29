@@ -1127,6 +1127,7 @@ PM_InstallIRQ19:
 
 	MOV byte CS:[Int19h_Counter],0
 	MOV word CS:[OldInt9h+2],0		; Not installed : The BIOS POST has restored the Int9h vector
+	MOV word CS:[HotKey_Busy],0		; And HotKey_Next. The PC was maybe restarted with a HotKey screen open
     MOV AX,19h
 	MOV DX,PM_Int19h
 	MOV BX,OldInt19h
