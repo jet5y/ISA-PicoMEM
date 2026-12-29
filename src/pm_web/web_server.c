@@ -35,7 +35,8 @@ extern bool PM_PICO_EnablePSRAM(void);
 #define WEB_FILE_TIMEOUT_MS 60000  // Same, during a download (Browser waiting for its user or disk)
 #define WEB_MAX_FAILS    5         // Wrong passwords before a pause
 #define WEB_LOCK_MS      30000
-#define WEB_DRAIN_MS     5000      // Time left to the browser to read an error during an upload
+#define WEB_DRAIN_MS     5000      // Refused upload : closed if the browser sends nothing during this time
+#define WEB_DRAIN_MAX_MS 90000     // Same, max time if it is still sending. Closed before the end, the browser does not show the reason
 #define UP_RING          8192      // Power of 2, more than the TCP window
 #define UP_BLOCK         4096      // Written to the SD at once
 #define UP_TMP           "0:/" WEB_TMP_NAME
@@ -49,6 +50,7 @@ typedef struct {
     struct tcp_pcb *pcb;
     web_state_t state;
     uint32_t last_ms;              // Last progress
+    uint32_t drain_ms;             // Start of the wait for the end of a refused upload, 0 if not started
     bool first_line, is_get, bad, authed, auth_sent, dir_open, file_open, list_err;
     bool is_post, our_page, has_len, eof, bk_send, part;
     uint16_t line_len;
@@ -59,7 +61,8 @@ typedef struct {
     uint64_t left;                 // Bytes of the file still to read, or to write (Upload)
     uint64_t bk_end;               // Backup : end of the part in the file
     uint64_t body_in;              // Bytes of the request body still to receive
-    uint16_t out_len, out_pos, tail_pos;
+    uint16_t out_len, out_pos;
+    uint32_t tail_pos;             // The page can be bigger than 64 KB
     _Alignas(4) char bk_head[4];   // Backup : before the data in out
     uint8_t bk_map[WEB_BACKUP_PART / BK_AREA / 8];  // Backup : areas to read, the others are free space
     _Alignas(4) char out[WEB_OUT_SIZE];
@@ -78,10 +81,16 @@ static uint32_t mk_size, mk_done;            // Sectors reserved on the SD, sect
 static uint32_t up_head, up_tail;
 /* Disk image sent without the free space of DOS, or copied on the SD. up_map : areas of BK_AREA to write */
 #define UP_MAP 4096u                         // 2 GB
-static uint8_t up_map[UP_MAP], cp_done[UP_MAP];
+static _Alignas(4) uint8_t cp_maps[2][UP_MAP];  // Also the data buffer of the copy to a bigger disk
+#define up_map  cp_maps[0]
+#define cp_done cp_maps[1]
 static uint32_t up_size, up_pos, up_room;    // Image, position in it, space already reserved. In bytes
 static uint8_t up_step;                      // 0 : Normal upload
 static bool cp_live;                         // The PC uses the image that is copied
+static bool cp_grow;                         // Copy to a bigger disk
+static uint32_t gr_src, gr_dst, gr_left;     // Record in progress, in sectors
+static uint32_t gr_total, gr_done;           // Sectors of the files to copy, copied
+static uint8_t gr_type;
 static uint64_t cp_total;                    // Bytes copied
 static uint32_t cp_ms;
 _Alignas(4) static uint8_t up_ring[UP_RING];
@@ -178,7 +187,7 @@ static void build_start(web_conn_t *c)
     if (left > room) left = room;
     memcpy(o.buf + o.len, page_head + c->tail_pos, left);
     o.len += left;
-    c->tail_pos += (uint16_t)left;
+    c->tail_pos += left;
     c->state = ST_PAGE;
     if (c->tail_pos == sizeof page_head - 1) { c->tail_pos = 0; c->state = ST_HEAD; }
     set_out(c, &o);
@@ -218,7 +227,7 @@ static void build_head(web_conn_t *c)
     static char s[200];                      // Not on the stack : 2KB only
     web_out_t o;
     web_out_init(&o, c->out, sizeof c->out);
-    const uint16_t part = c->tail_pos++;
+    const uint32_t part = c->tail_pos++;
     if (part == P_PATH) { build_path(c, &o); set_out(c, &o); return; }
     if (part == P_FORMS) { web_out_str(&o, page_drives); set_out(c, &o); return; }
     if (part == P_SETTINGS) {
@@ -686,13 +695,14 @@ static void do_make(web_conn_t *c)
  * be wrong (Data written before, the FAT after), so all the image is copied, and the written parts again. */
 static char copy_to[WEB_PATH_SIZE * 2];
 
-static void start_copy(web_conn_t *c, const char *new_name)
+static void start_copy(web_conn_t *c, const char *new_name, bool grow)
 {
     static FILINFO fi;                       // Too big for the stack
     if (up_owner != c) { reply_error(c, "503 Service Unavailable", "", "Another file is being added, try again later"); return; }
-    if (!c->has_len || c->left != UP_MAP) { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
+    if (!c->has_len || (grow ? c->left < 9 : c->left != UP_MAP)) { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
     strcpy(copy_to, full);
     strcpy(strrchr(copy_to, '/') + 1, new_name);
+    if (grow && !web_hdd_new_ok(copy_to + 2)) { reply_error(c, "400 Bad Request", "", "This name can't be used: 13 characters maximum before .IMG"); return; }
     FRESULT fr = FR_NOT_READY;
     const char *no = NULL;
     if (PM_EnableSD()) {
@@ -723,6 +733,8 @@ static void start_copy(web_conn_t *c, const char *new_name)
     up_pos = up_room = 0;
     up_step = 1;
     cp_total = 0;
+    cp_grow = grow;
+    gr_left = gr_total = gr_done = 0;
     cp_ms = sys_now();
     memset(cp_done, 0, sizeof cp_done);
     static const char h[] = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n" SEC_HEADERS "\r\n";
@@ -735,14 +747,120 @@ static void copy_end(web_conn_t *c, const char *error)
 {
     c->out_len = (uint16_t)snprintf(c->out, sizeof c->out, "%s\n", error ? error : "OK");
     c->out_pos = 0;
+    uint32_t n = up_head - up_tail;
     up_cancel();                             // Deletes the temporary file, if it was not renamed
+    if (n) tcp_recved(c->pcb, (uint16_t)n);  // Otherwise the connection is reset, and the browser does not see the answer
     c->state = ST_FLUSH;
 }
 
 static const char *copy_error(FRESULT fr) { return fr == FR_DENIED ? "The SD card is full" : fr == FR_EXIST ? "This name already exists" : "SD card error"; }
 
+/* Copy to a bigger disk. POST /?z=<path>&n=<new name>. The page has read the FAT and the folders, and made the new ones.
+ * The body, all the numbers on 32 bits : sectors of the new image, sectors of the files, then the records :
+ *   'D' <to> <count> <data>    Boot sectors, FATs and folders
+ *   'C' <from> <to> <count>    Part of a file, copied here from the old image
+ *   'E'                        End
+ * The answer is the same as for a copy. Any write of the PC to the old image since the start (k) stops it */
+static bool gr_get(uint8_t *d, uint32_t n)
+{
+    if (up_head - up_tail < n) return false;
+    for (uint32_t i = 0; i < n; i++) d[i] = up_ring[(up_tail + i) % UP_RING];
+    return true;
+}
+static uint32_t gr_u32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static void gr_used(web_conn_t *c, uint32_t n) { up_tail += n; tcp_recved(c->pcb, (uint16_t)n); }
+
+static void do_grow(web_conn_t *c)
+{
+    uint8_t r[13];
+    if (expired(cp_ms, 500)) {               // Progress
+        char t[32];
+        int n = snprintf(t, sizeof t, "%u %u\n", (unsigned)gr_done, (unsigned)(gr_total ? gr_total : 1));
+        cp_ms = sys_now();
+        if (tcp_sndbuf(c->pcb) > 256 && tcp_write(c->pcb, t, (uint16_t)n, TCP_WRITE_FLAG_COPY) == ERR_OK) tcp_output(c->pcb);
+    }
+    if (cp_live ? !web_backup_is(&c->file) : web_image_in_use(&c->file)) { copy_end(c, "The PC has changed its disks"); return; }
+    if (cp_live && web_backup_touched()) { copy_end(c, "The PC has written to this disk. Exit all programs, go to the DOS prompt and try again"); return; }
+    const uint32_t old = (uint32_t)(f_size(&c->file) / 512), all = up_size / 512;
+    FRESULT fr = FR_NOT_READY;
+    if (up_step == 1) {
+        if (!gr_get(r, 8)) goto wait;
+        const uint32_t s = gr_u32(r);
+        gr_total = gr_u32(r + 4);
+        gr_used(c, 8);
+        if (!s || s >= UP_MAP * 8 * (BK_AREA / 512) || gr_total > s) { copy_end(c, "Bad request"); return; }
+        up_size = s * 512;
+        up_step = 2;
+        c->last_ms = sys_now();
+        return;
+    }
+    if (up_step == 2) {
+        if (PM_EnableSD()) fr = up_reserve();
+        PM_PICO_EnablePSRAM();
+        c->last_ms = sys_now();
+        if (fr != FR_OK) copy_end(c, copy_error(fr));
+          else if (up_room == up_size) up_step = 3;
+        return;
+    }
+    if (!gr_left) {                          // Next record
+        if (!gr_get(r, 1)) goto wait;
+        gr_type = r[0];
+        const uint32_t len = gr_type == 'E' ? 1 : gr_type == 'D' ? 9 : 13;
+        if (gr_type != 'E' && gr_type != 'D' && gr_type != 'C') { copy_end(c, "Bad request"); return; }
+        if (!gr_get(r, len)) goto wait;
+        gr_used(c, len);
+        c->last_ms = sys_now();
+        if (gr_type == 'E') {
+            if (gr_done != gr_total || c->body_in || up_head != up_tail) { copy_end(c, "Bad request"); return; }
+            if (PM_EnableSD()) {
+                fr = f_close(&up_file);
+                if (fr == FR_OK) fr = f_rename(UP_TMP, copy_to);         // Refused if the name exists
+                if (fr == FR_OK) up_open = false;
+            }
+            PM_PICO_EnablePSRAM();
+            copy_end(c, fr == FR_OK ? NULL : copy_error(fr));
+            return;
+        }
+        gr_src = gr_type == 'C' ? gr_u32(r + 1) : 0;
+        gr_dst = gr_u32(r + len - 8);
+        gr_left = gr_u32(r + len - 4);
+        if (!gr_left || gr_left > all || gr_dst > all - gr_left ||
+            (gr_type == 'C' && (gr_left > old || gr_src > old - gr_left || gr_left > gr_total - gr_done))) copy_end(c, "Bad request");
+        return;
+    }
+    uint8_t *const buf = cp_maps[0];
+    uint32_t n = gr_left < sizeof cp_maps / 512 ? gr_left : sizeof cp_maps / 512;
+    if (gr_type == 'D') {
+        if (n > UP_BLOCK / 512) n = UP_BLOCK / 512;
+        if (!gr_get(buf, n * 512)) goto wait;
+        gr_used(c, n * 512);
+    }
+    UINT got = 0, done = 0;
+    if (PM_EnableSD()) {
+        fr = FR_OK;
+        if (gr_type == 'C') {
+            if (f_tell(&c->file) != (FSIZE_t)gr_src * 512) fr = f_lseek(&c->file, (FSIZE_t)gr_src * 512);
+            if (fr == FR_OK) fr = f_read(&c->file, buf, n * 512, &got);
+            if (fr == FR_OK && got != n * 512) fr = FR_DISK_ERR;
+        }
+        if (fr == FR_OK && f_tell(&up_file) != (FSIZE_t)gr_dst * 512) fr = f_lseek(&up_file, (FSIZE_t)gr_dst * 512);
+        if (fr == FR_OK) fr = f_write(&up_file, buf, n * 512, &done);
+        if (fr == FR_OK && done != n * 512) fr = FR_DENIED;
+    }
+    PM_PICO_EnablePSRAM();
+    if (fr != FR_OK) { copy_end(c, copy_error(fr)); return; }
+    if (gr_type == 'C') { gr_src += n; gr_done += n; }
+    gr_dst += n;
+    gr_left -= n;
+    c->last_ms = sys_now();
+    return;
+wait:                                        // last_ms is not changed : closed if the browser sends nothing
+    if (!c->body_in) copy_end(c, "Bad request");
+}
+
 static void do_copy(web_conn_t *c)
 {
+    if (cp_grow) { if (c->eof) conn_abort(c); else do_grow(c); return; }
     uint32_t areas = (up_size + BK_AREA - 1) / BK_AREA;
     if (c->eof) { conn_abort(c); return; }
     if (up_step == 1) {
@@ -1012,7 +1130,7 @@ static void start_response(web_conn_t *c)
     if (c->is_post && !c->our_page) { reply_error(c, "403 Forbidden", "", "Use the PicoMEM page"); return; }
     if (strcmp(c->path, "/") != 0) { reply_error(c, "404 Not Found", "", "Not found"); return; }
     char op = q && q[0] && q[1] == '=' ? q[0] : 0;
-    if (c->is_post && op != 'u' && op != 'm' && op != 'a' && op != 'b' && op != 'x' && op != 'r' && op != 's' && op != 'w' && op != 'k' && op != 'j' && op != 'c' && op != 'e' && op != 'h' && op != 'p' && op != 'v' && op != 'y' && op != 'o') { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
+    if (c->is_post && op != 'u' && op != 'm' && op != 'a' && op != 'b' && op != 'x' && op != 'r' && op != 's' && op != 'w' && op != 'k' && op != 'j' && op != 'c' && op != 'e' && op != 'h' && op != 'p' && op != 'v' && op != 'y' && op != 'z' && op != 'o') { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
     const char *part = "";
     if (op == 'f' || op == 'd' || op == 'i' || op == 'g' || c->is_post) {
         char *amp = strchr(q, '&');
@@ -1022,7 +1140,7 @@ static void start_response(web_conn_t *c)
             snprintf(new_name, sizeof new_name, "%.80s", amp + 3);
             part = new_name;
         }
-        if (op == 'r' || op == 'y') {        // "/?r=<path>&n=<new name>"
+        if (op == 'r' || op == 'y' || op == 'z') {   // "/?r=<path>&n=<new name>"
             if (amp && strncmp(amp + 1, "n=", 2) == 0) {
                 new_name[0] = '/';
                 strcpy(new_name + 1, amp + 3);
@@ -1051,10 +1169,10 @@ static void start_response(web_conn_t *c)
     if (c->is_post && op == 'w') { start_check(c); return; }
     if (c->is_post) {
         const char *name = strrchr(c->path, '/') + 1;
-        if (!name[0] || web_name_hidden(name) || ((op == 'r' || op == 'y') && web_name_hidden(new_name + 1))) { reply_error(c, "400 Bad Request", "", "This name can't be used"); return; }
+        if (!name[0] || web_name_hidden(name) || ((op == 'r' || op == 'y' || op == 'z') && web_name_hidden(new_name + 1))) { reply_error(c, "400 Bad Request", "", "This name can't be used"); return; }
         if (op == 'v' && !part[0]) { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
         if (op == 'u' || op == 'v') { start_upload(c, op == 'v' ? part : ""); return; }
-        if (op == 'y') { start_copy(c, new_name + 1); return; }
+        if (op == 'y' || op == 'z') { start_copy(c, new_name + 1, op == 'z'); return; }
         if (op == 'x' || op == 'r') { change_name(c, op == 'r' ? new_name + 1 : NULL); return; }
         FRESULT mk = FR_NOT_READY;
         if (PM_EnableSD()) mk = f_mkdir(full);
@@ -1062,7 +1180,7 @@ static void start_response(web_conn_t *c)
         reply_fr(c, mk);
         return;
     }
-    if (op == 'q') { static char rep[1900]; web_report(rep, sizeof rep); reply_error(c, "200 OK", "", rep); return; }
+    if (op == 'q') { static char rep[3400]; web_report(rep, sizeof rep); reply_error(c, "200 OK", "", rep); return; }
     if (op == 'f') { start_file(c, full); return; }
     FRESULT fr = FR_NOT_READY;
     if (PM_EnableSD()) fr = f_opendir(&c->dir, full);
@@ -1225,7 +1343,7 @@ static void headers_done(web_conn_t *c)
     c->state = ST_START;
     c->left = c->body_in;
     if (c->is_post && c->authed && c->our_page && !c->bad && !up_owner && c->path[0] == '/' && c->path[1] == '?' &&
-        (c->path[2] == 'u' || c->path[2] == 'v' || c->path[2] == 'y') && c->path[3] == '=') {
+        (c->path[2] == 'u' || c->path[2] == 'v' || c->path[2] == 'y' || c->path[2] == 'z') && c->path[3] == '=') {
         up_owner = c;                        // The file data may already follow
         up_head = up_tail = 0;
     }
@@ -1253,7 +1371,10 @@ static size_t feed_body(web_conn_t *c, const char *d, size_t n)
 {
     if (n > c->body_in) n = (size_t)c->body_in;
     c->body_in -= n;
-    if (up_owner != c) return 0;
+    if (up_owner != c) {
+        if (c->drain_ms && !expired(c->drain_ms, WEB_DRAIN_MAX_MS)) c->last_ms = sys_now();
+        return 0;
+    }
     c->last_ms = sys_now();
     for (size_t i = 0; i < n; i++) up_ring[up_head++ % UP_RING] = (uint8_t)d[i];   // Never more than TCP_WND bytes waiting
     return n;
@@ -1343,6 +1464,7 @@ void web_server_poll(void)
     if (c->out_pos == c->out_len && !c->bk_send) {
         if (c->state == ST_FLUSH) {
             // Closing during an upload would hide the answer from the browser
+            if (c->body_in && !c->drain_ms) c->drain_ms = sys_now() | 1;
             if (c->body_in && !c->eof && !expired(c->last_ms, WEB_DRAIN_MS)) return;
             conn_close(c);
             return;

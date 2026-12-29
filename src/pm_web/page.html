@@ -53,6 +53,8 @@ li.now{font-weight:700}li.done::after{content:" - done"}code{font-size:1.05em}
 <p class=note><b>DO NOT eject or change a floppy while the PC is reading or writing it.</b></div>
 <div class=card><h2>Send files to the PC</h2><p>Choose files or a ZIP. They are copied to a new floppy image, ready to use on the PC.
 <p><label>Floppy drive: <select id=sd><option value=b>B:<option value=a>A:</select></label><p><button id=sb class=go>Choose the files</button><input type=file id=sf multiple hidden></div>
+<div class=card><h2>Send a folder to the PC</h2><p>Choose a folder, for example with games. It is copied with its subfolders to the SHARED folder of the SD card. On the PC, PMDFS shows SHARED as a drive.
+<p><button id=db class=go>Choose the folder</button><input type=file id=df webkitdirectory hidden><div id=dp></div></div>
 <div class=card><h2>New blank disk image</h2><form id=nf><p><label>Type: <select id=nt></select></label>
 <p><label>Name: <input id=nn size=16 maxlength=13></label><p><button class=go>Create the image</button></form></div>
 <div class=card id=look hidden><h2></h2><div id=lp></div><table><thead><tr><th>Name<th>Size<th>Modified</thead><tbody id=lt></table>
@@ -269,6 +271,35 @@ if(w===wr)await get(0,512);if(w===wr)return new Blob(p,{type:'application/octet-
 function rawget(path){return async function(o,n){for(var k=0;;k++){var r=await new Promise(function(ok){var x=new XMLHttpRequest(),w,live=function(){clearTimeout(w);w=setTimeout(function(){x.abort()},30000)};x.open('GET','/?g='+encodeURIComponent(path)+'&o='+o+'-'+n);x.responseType='arraybuffer';x.onprogress=live;live();
 x.onloadend=function(){clearTimeout(w);ok(x)};x.send()});if(r.status==200&&r.response&&r.response.byteLength==n)return {b:new Uint8Array(r.response),size:+r.getResponseHeader('X-Size'),w:r.getResponseHeader('X-Writes')};
 if(r.status>=400&&r.status<500)throw new Error('the disk image can\'t be read');if(k==4)throw new Error('connection lost');await new Promise(function(f){setTimeout(f,1500)})}}}
+function geo(mb){var c=Math.floor(mb*2048/1008),o,h,p,s,f=1,n;do{o=c;h=c>8192?4:c>4096?3:c>2048?2:c>1024?1:0;c=c>>h<<h}while(c!=o);p=c*1008-63;s=p<=262144?4:p<=524288?8:p<=1048576?16:p<=2097152?32:64;
+for(;;){n=Math.ceil((Math.floor((p-1-2*f-32)/s)+2)/256);if(n<=f)break;f=n}return {tot:c*1008,cyl:c>>h,heads:16<<h,part:p,spc:s,spf:f,data:63+1+2*f+32,n:Math.floor((p-1-2*f-32)/s)}}
+async function plan(I,mb){var bad=function(){return new Error('the disk has errors. Run SCANDISK on it in DOS first')},V=await I.open(),v=V[0],g=geo(mb),i,k,u16=function(b,o){return b[o]|b[o+1]<<8},u32=function(b,o){return u16(b,o)+u16(b,o+2)*65536},w16=function(b,o,x){b[o]=x&255;b[o+1]=x>>8&255},w32=function(b,o,x){w16(b,o,x%65536);w16(b,o+2,Math.floor(x/65536))};
+if(V.length!=1||!v.base)throw new Error('only a hard disk with one partition can be copied to a bigger one');
+var M=(await I.meta(0,512)).slice(),B=(await I.meta(v.base*512,512)).slice();if(v.r32||B[38]!=0x29||v.re>512)throw new Error('only a disk formatted by DOS 4 to 6 (FAT16) can be copied to a bigger one');
+if(g.tot*512<=I.size)throw new Error('the new disk must be bigger');
+var F=await I.meta(v.fat*512,Math.ceil((v.n+2)*v.bits/8)+(v.bits==12?1:0)),next=function(c){if(v.bits==16)return u16(F,c*2);var x=u16(F,Math.floor(c*1.5));x=c&1?x>>4:x&4095;return x>=0xFF7?x|0xF000:x},seen=new Uint8Array(v.n+2);
+function chain(c){var r=[],n=0,l;for(;c<0xFFF8;c=next(c)){if(c<2||c>=v.n+2||seen[c])throw bad();seen[c]=1;n++;l=r[r.length-1];if(l&&l[0]+l[1]==c)l[1]++;else r.push([c,1])}return {r:r,n:n}}
+var root={d:(await I.meta(v.root*512,v.re*32)).slice(),nc:0},D=[root],L=[],files=0;
+for(k=0;k<D.length;k++){var h=D[k],b=h.d;if(h!=root){var p=[],z=0;for(i=0;i<h.r.length;i++){var q=await I.meta((v.data+(h.r[i][0]-2)*v.spc)*512,h.r[i][1]*v.spc*512);p.push(q);z+=q.length}b=h.d=new Uint8Array(z);z=0;p.forEach(function(q){b.set(q,z);z+=q.length});if(b[0]!=0x2E||b[32]!=0x2E)throw bad()}
+for(i=0;i<b.length;i+=32){if(!b[i]){b.fill(0,i);break}if(b[i]==0xE5||b[i+11]&8||(h!=root&&i<64))continue;var c=u16(b,i+26),s=u32(b,i+28),dir=!!(b[i+11]&16),x=c?chain(c):{r:[],n:0};
+if(dir?!c:s>x.n*v.spc*512)throw bad();if(!c)continue;x.c=c;x.at=[h,i];x.up=h;if(dir)D.push(x);else files++;L.push(x)}}
+L.sort(function(a,b){return a.c-b.c});var nx=2,N=new Uint8Array(g.spf*512),C=[],copy=0;w16(N,0,0xFFF8);w16(N,2,0xFFFF);
+L.forEach(function(x){var n=Math.ceil(x.n*v.spc/g.spc);x.nc=nx;x.k=n;if(nx+n>g.n+2)throw new Error('the files do not fit on the new disk. Choose a bigger one');for(var j=0;j<n;j++,nx++)w16(N,nx*2,j<n-1?nx+1:0xFFFF);w16(x.at[0].d,x.at[1]+26,x.nc)});
+var out=[],raw=function(n){var b=new Uint8Array(n);out.push(b);return b},at=function(c){return g.data+(c-2)*g.spc},rec=function(t,l){var b=raw(1+l.length*4);b[0]=t.charCodeAt(0);l.forEach(function(x,i){w32(b,1+i*4,x)})};
+var H=raw(8),R=new Uint8Array(16384);R.set(root.d);
+var act=128;for(i=0;i<4;i++)if(u32(M,454+i*16)==v.base)act=M[446+i*16];
+M.fill(0,446,510);k=g.cyl-1;M.set([act,1,1,0,6,g.heads-1,63|(k>>2&192),k&255],446);w32(M,454,63);w32(M,458,g.part);
+B[13]=g.spc;w16(B,14,1);B[16]=2;w16(B,17,512);w16(B,19,0);B[21]=0xF8;w16(B,22,g.spf);w16(B,24,63);w16(B,26,g.heads);w32(B,28,63);w32(B,32,g.part);B.set(enc('FAT16   '),54);
+rec('D',[0,g.data]);out.push(M,new Uint8Array(62*512),B,N,N,R);
+D.forEach(function(x){if(x==root)return;w16(x.d,26,x.nc);w16(x.d,58,x.up.nc);var b=new Uint8Array(x.k*g.spc*512);b.set(x.d);rec('D',[at(x.nc),x.k*g.spc]);out.push(b)});
+L.forEach(function(x){if(x.d)return;var t=at(x.nc);x.r.forEach(function(r){var n=r[1]*v.spc;rec('C',[v.data+(r[0]-2)*v.spc,t,n]);t+=n;copy+=n})});
+raw(1)[0]=69;w32(H,0,g.tot);w32(H,4,copy);return {body:out,files:files,free:(g.n+2-nx)*g.spc*512}}
+async function grow(path,name,used,mb,to){lock(true);say('Reading '+name+'. DO NOT CLOSE THIS PAGE.','warn');bar(0);var P,no='THE BIGGER COPY WAS NOT MADE. ',tail=(used?'LEAVE THE PC AT THE DOS PROMPT. ':'')+'DO NOT CLOSE THIS PAGE.';
+try{if(used)await new Promise(function(ok,no){post('k',path,'','',function(e){e?no(new Error(e)):ok()})});P=await plan(image(rawget(path)),mb)}catch(e){lock(false);return say(no+e.message)}
+var x=new XMLHttpRequest(),w,sent=0,live=function(){clearTimeout(w);w=setTimeout(function(){x.abort()},sent?90000:900000)};x.upload.onload=function(){sent=1;live()};x.open('POST','/?z='+encodeURIComponent(path)+'&n='+encodeURIComponent(to));x.setRequestHeader('X-PicoMEM','1');live();x.upload.onprogress=live;
+x.onprogress=function(){live();var l=x.responseText.split('\n'),v=(l[l.length-2]||'').split(' ');if(x.status==200&&v.length==2&&+v[1]){var c=Math.floor(v[0]*100/v[1]);bar(c);say('Making '+to+': '+c+'%. '+tail,'warn')}};
+x.onloadend=function(){clearTimeout(w);var l=x.responseText.trim().split('\n').pop();if(x.status==200&&l=='OK')return later('FINISHED: '+to+' has the '+P.files+' files of '+name+', and '+Math.floor(P.free/1048576)+' MB free. To start the PC from it, click Choose a hard disk next to Hard disk C:. DO NOT delete '+name+' until the new disk works.','ok');lock(false);say(no+(l&&!/^\d+ \d+$/.test(l)?l:'Connection lost.'))};
+say('Making '+to+': preparing the space. '+tail,'warn');x.send(new Blob(P.body))}
 async function look(path,name){var I=image(rawget(path)),V,at=[],L=$('look'),b=$('lt');
 async function run(f,w){if(busy)return;lock(true);say(w,'warn');try{await f()}catch(e){lock(false);say('NOT POSSIBLE: '+e.message);return}lock(false)}
 function size(n){return n<1024?n+' B':n<1048576?Math.ceil(n/1024)+' KB':(n/1048576).toFixed(1)+' MB'}
@@ -301,6 +332,8 @@ twice(b,D+':',function(){usedisk(i,d+x.n,x.n)})})});
 if(file&&/^\/cdrom\//i.test(d)&&/\.(iso|cue)$/i.test(x.n)){if($('cd'))row('Put in CD drive','Use this CD on the PC now.',function(){act('o',d+x.n)});else row('Put in CD drive','The CD drive is off: turn it on in Settings, then restart the PC.',function(){location.hash='#tab-settings'})}
 if(file&&/\.(img|ima|vhd|iso)$/i.test(x.n)){var u=row('Duplicate','Make a copy on the SD card, for example before you install something.',function(){if(busy)return;if(u.i)return u.i.focus();var i=u.i=document.createElement('input'),e=x.n.slice(x.n.lastIndexOf('.'));i.value=x.n.slice(0,-e.length).slice(0,11)+'-2'+e;u.n.textContent='';u.n.append(i);
 btn(u.n,'Make the copy',function(){var v=i.value.trim();if(busy||!v)return;if(v.slice(-e.length).toLowerCase()!=e.toLowerCase())v+=e;if(/^\/(floppy|hdd)\//i.test(d)&&v.length-e.length>13)return say('Type a shorter name: 13 characters maximum before '+e);if(r.some(function(q){return q.n.replace('/','').toLowerCase()==v.toLowerCase()}))return say('This name already exists');dup(d+x.n,x.n,used,v)});i.focus()})}
+if(file&&/^\/hdd\//i.test(d)&&/\.(img|vhd)$/i.test(x.n)){var G=[250,504,1024,2047].filter(function(m){var s=x.cells[1].textContent;return m>parseFloat(s)*(/GB/.test(s)?1024:1)*1.02});if(G.length){var y2=row('Copy to a bigger disk','Make a new, bigger disk with the same files. This disk is not changed.',function(){if(busy)return;if(y2.i)return y2.i.focus();var s=document.createElement('select'),i=y2.i=document.createElement('input');G.forEach(function(m){s.add(new Option(m<1024?m+' MB':Math.round(m/1024)+' GB',m))});i.value=x.n.slice(0,-4).slice(0,9)+'-BIG';i.setAttribute('aria-label','Name');s.setAttribute('aria-label','Size');y2.n.textContent='';y2.n.append(s,' ',i);
+btn(y2.n,'Make the disk',function(){var v=i.value.trim().replace(/\.img$/i,'');if(busy||!v)return;if(!/^[A-Za-z0-9._~!#$%&()@^-]{1,13}$/.test(v)||v[0]=='.')return say('Type a name: 13 letters or numbers maximum, no space');v+='.img';if(r.some(function(q){return q.n.replace('/','').toLowerCase()==v.toLowerCase()}))return say('This name already exists');grow(d+x.n,x.n,used,+s.value,v)});s.focus()})}}
 if(a){var q=row('Rename',file&&/^\/(floppy|hdd)\//i.test(d)?'Disk images: 13 characters maximum before the extension.':'',function(){if(q.i)return q.i.focus();var i=q.i=document.createElement('input');i.value=m;q.n.textContent='';q.n.append(i);
 btn(q.n,'Save name',function(){var v=i.value.trim();if(v&&v!=m)act('r',d+m,v)});i.focus()});
 var y=row('Delete',file?'':'Only an empty folder can be deleted.',function(){if(y.ok)act('x',d+m);else{y.ok=1;y.className='bad';y.textContent='DELETE FOREVER? Click again'}})}}
@@ -374,10 +407,10 @@ $('ff').onchange=function(){f=$('ff').files[0];if(f&&!/\.uf2$/i.test(f.name)){f=
 $('fk').onchange=ready;
 $('fi').onclick=function(){say('');lock(true);$('f1').hidden=true;$('f2').hidden=false;$('fp').hidden=false;$('fp').value=0;
 step(0,'DO NOT TURN OFF THE PC. DO NOT CLOSE THIS PAGE.');$('ft').textContent='Sending '+f.name;
-post('x',U,'','',function(){post('u',U,'',f,function(e){if(e)return fail(e);
+var tries=0;(function send(){post('x',U,'','',function(){post('u',U,'',f,function(e){if((/^connection lost$/i.test(e)||tries&&/try again later/.test(e))&&++tries<20){$('ft').textContent='The connection was lost. The file will be sent again in a few seconds.';return void setTimeout(send,5000)}if(e)return fail(e);
 step(1,'DO NOT TURN OFF THE PC. DO NOT CLOSE THIS PAGE.');$('fp').removeAttribute('value');$('ft').textContent='Checking every part of the file';
 post('w',U,'','',function(e){if(e)return fail(e);step(2,'DO NOT TURN OFF OR RESET THE PC! The firmware is being replaced. The keyboard stops working and the PC may freeze. This is normal: LEAVE IT ON.');wait(Date.now())})},
-function(v){$('fp').value=v;$('ft').textContent='Sending '+f.name+': '+Math.floor(v)+'%'})})};
+function(v){$('fp').value=v;$('ft').textContent='Sending '+f.name+': '+Math.floor(v)+'%'})})})()};
 function wait(t){var s=(Date.now()-t)/1000;$('fp').value=96*(1-Math.exp(-s/50));$('ft').textContent='Installing, '+Math.floor(s)+' seconds. About 2 minutes, the bar is an estimate.';
 if(s>300)return over('THE CARD DOES NOT ANSWER. Turn the PC off and on, then reload this page. If the card does not start, it must be programmed with the USB cable.');
 if(s<20)return void setTimeout(wait,1000,t);
@@ -385,6 +418,31 @@ var x=new XMLHttpRequest();x.open('GET','/');x.timeout=4000;x.onloadend=function
 if(!p)return void setTimeout(wait,2000,t);
 if(p.dataset.r=='ok'){var o=p.querySelector('span');$('v').querySelector('span').textContent=o?o.textContent:'?';post('x',U,'','',function(){over('UPDATE FINISHED. TURN THE PC OFF AND ON NOW.','ok')})}
 else over('NOT INSTALLED: '+(p.dataset.r||'the card has restarted')+'. The old firmware is still there. TURN THE PC OFF AND ON NOW.')};x.send()}})();
+(function(){var R='/SHARED',P=$('dp'),big=4294967295;
+function mb(n){return n<1048576?Math.ceil(n/1024)+' KB':(n/1048576).toFixed(1)+' MB'}
+function p1(k,p,b,prog){return new Promise(function(ok){post(k,p,'',b,function(e){ok(e.trim())},prog)})}
+function dir(p){return new Promise(function(ok){listing(p,ok)})}
+$('db').onclick=function(){if(!busy){$('df').value='';$('df').click()}};
+$('df').onchange=async function(){var l=[].filter.call($('df').files,function(f){return !/(^|\/)(thumbs\.db|desktop\.ini|\.ds_store|\._[^\/]*)$/i.test(f.webkitRelativePath)}).map(function(f){return {f:f,p:f.webkitRelativePath,size:f.size}});P.textContent='';if(!l.length)return say('There is no file in this folder');say('');
+l.sort(function(a,b){return a.p<b.p?-1:a.p>b.p?1:0});dosnames(l);var top=l[0].p.split('/')[0],sum=l.reduce(function(a,x){return a+x.size},0),ren=[],seen={},deep=l.filter(function(x){return x.o.join('/').length>62}),have=await dir(R)||[];l.forEach(function(x){var h='';x.p.split('/').forEach(function(n,i){h+='/'+n;if(i&&!seen[h]){seen[h]=1;if(n.toUpperCase()!=x.o[i])ren.push([n,x.o[i]])}})});
+add(P,top+': '+l.length+(l.length>1?' files, ':' file, ')+mb(sum)+'.');if(ren.length)add(P,ren.length+(ren.length>1?' names are':' name is')+' not possible in DOS and will be changed, for example '+ren[0][0]+' to '+ren[0][1]+'.','note');
+if(l.some(function(x){return x.size>=big}))return add(P,'A file is bigger than 4 GB: DOS can\'t use it.','box bad');if(deep.length)return add(P,'The subfolders are too deep for DOS: '+deep[0].p+'. Choose a folder nearer to the files.','box bad');
+var q=document.createElement('p'),t=document.createElement('label'),i=document.createElement('input'),e=document.createElement('p');i.size=12;i.maxLength=8;i.value=l[0].o[0].split('.')[0];t.append('Name in SHARED: ',i);q.append(t);P.append(q);e.className='t';P.append(e);
+i.oninput=function(){var n=i.value.trim().toLowerCase();e.textContent=have.some(function(x){return x.n.toLowerCase()==n})?'This folder is already in SHARED. Only the missing files will be added. If it is another game, type another name.':''};i.oninput();
+btn(P,'Send the folder',function(){var n=i.value.trim().toUpperCase();if(busy)return;if(!/^[A-Z0-9_$~!#%&@^(){}'`-]{1,8}$/.test(n)||/^(CON|PRN|AUX|NUL|COM\d|LPT\d)$/.test(n))return say('Type a name for DOS: 8 letters or numbers maximum, no space');l.forEach(function(x){x.o[0]=n});go(l,n,sum)}).className='go'};
+function lost(e){return /^connection lost$/i.test(e)}
+async function wait(t,k){if(Date.now()-t>180000)return false;say('The PicoMEM does not answer. Trying again for 3 minutes, it will continue at file '+(k+1)+'. DO NOT CLOSE THIS PAGE.','warn');await new Promise(function(f){setTimeout(f,2500)});return true}
+async function go(l,n,sum){var did=0,t0=Date.now(),sent=0,added=0,there=0,bad=[],made={},in_={};async function same(p,z){if(!z)return false;try{return (await rawget(p)(0,1)).size==z}catch(q){return false}}lock(true);await p1('m',R,'');
+function show(k,v){var x=did+v,s=(Date.now()-t0)/1000,y=sent+v,m=s>5&&y?Math.ceil(s/y*(sum-x)/60):0;bar(sum?x*100/sum:0);say('Sending file '+(k+1)+' of '+l.length+': '+l[k].o.join('/')+'. DO NOT CLOSE THIS PAGE.'+(m?' About '+m+(m>1?' minutes':' minute')+' left.':''),'warn')}
+for(var k=0;k<l.length;k++){var x=l[k],h=R,e='',j;show(k,0);
+for(j=0;j<x.o.length-1&&!e;j++){h+='/'+x.o[j];if(!made[h]){var T=Date.now(),a;do e=await p1('m',h,'');while(lost(e)&&await wait(T,k));if(/already exists/.test(e)){e='';if(j==x.o.length-2){in_[h]={};(await dir(h)||[]).forEach(function(f){in_[h][f.n.toUpperCase()]=1})}}if(!e)made[h]=1}}
+var p=h+'/'+x.o[x.o.length-1];if(!e&&in_[h]&&in_[h][x.o[x.o.length-1]]&&await same(p,x.size)){there++;did+=x.size;continue}
+for(T=0,a=0;!e;a++){e=await p1('u',p,x.f,function(v){T=0;show(k,x.size*v/100)});if(!e){added++;sent+=x.size;break}
+if(/already exists/.test(e)){e='';var z=-1;if(x.size)try{z=(await rawget(p)(0,1)).size}catch(q){}else z=0;if(z==x.size)there++;else e='another file with this name is already there';break}
+if(!lost(e))break;T=T||Date.now();if(a>80||!await wait(T,k))break;if(await same(p,x.size)){e='';added++;sent+=x.size;break}e=''}
+if(e){bad.push(x.o.join('/')+' ('+e+')');if(/full|SD card error|connection lost/i.test(e))break}did+=x.size}
+var ok=added+there==l.length;later((ok?'FINISHED: ':'NOT COMPLETE: ')+added+(added==1?' file':' files')+' sent to SHARED/'+n+(there?', '+there+' already there':'')+'. '+(ok?'On the PC, PMDFS S-E shows SHARED as drive E:. Then, to copy it to C:, type XCOPY E:\\'+n+' C:\\'+n+'\\ /S /E':(l.length-added-there)+' not sent: '+bad.slice(0,4).join('; ')+(bad.length>4?' ...':'')+'. Send the same folder again to continue')+'.',ok?'ok':'bad')}
+})();
 (function(){var D='/PROFILES',U=$('pr'),C=$('sc').dataset.c.split(' '),S=$('s').dataset.v.split('-').slice(0,11).join('-'),names=[],read;
 function disc(){var c=$('cd'),s=c&&c.querySelector('span').textContent;return !c?null:s=='no disc'?'':s}
 function good(o){return o&&typeof o.sound=='string'&&typeof o.setup=='string'&&/^[nsg](-[0-9a-f]{1,3}){10}$/.test(o.sound)&&/^\d{1,2}(-[0-9a-f]{1,3}){8}$/.test(o.setup)&&(o.cd===null||typeof o.cd=='string'&&o.cd.length<80&&!/\.\./.test(o.cd))}

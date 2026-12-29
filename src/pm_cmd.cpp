@@ -304,12 +304,23 @@ uint32_t PM_DiskLED_LastUs=0;     // time_us_32() of the last Int13h -- used to 
 volatile uint32_t g_c0_bc_magic __attribute__((section(".uninitialized_data")));
 volatile uint8_t  g_c0_stage    __attribute__((section(".uninitialized_data")));
 volatile uint8_t  g_c0_cmd      __attribute__((section(".uninitialized_data")));  // PM_Command when stage==1
-#define C0_STAGE(n) (g_c0_stage = (uint8_t)(n))
+// Longest time in each part of the main loop, for the problem report
+#define C0_PARTS 9
+uint32_t g_c0_longest[C0_PARTS];
+static inline void C0_STAGE(uint8_t n)
+{
+    static uint32_t since;
+    uint32_t now = time_us_32(), d = now - since;
+    if (since && g_c0_stage < C0_PARTS && d > g_c0_longest[g_c0_stage]) g_c0_longest[g_c0_stage] = d;
+    since = now;
+    g_c0_stage = n;
+}
         
 // USB Host variables
 
 bool USB_Host_Enabled=false;	// True if USB Host mode is enabled
 bool MOUSE_Enabled=false;
+extern "C" void pm_wifi_watch(void);            // cyw43_backend.c
 extern "C" void dfs_cmd_time(uint32_t start);   // fs.c
 bool KEYB_Enabled=false;
 
@@ -3590,6 +3601,9 @@ for (;;) {
  { extern volatile uint32_t g_c0_alive_ms; g_c0_alive_ms = to_ms_since_boot(get_absolute_time()); }
  { extern void pm_hang_arm(); pm_hang_arm(); }
 #endif
+#if PM_WIFI && USE_NE2000
+ if (BV_WifiInit==INIT_DONE) pm_wifi_watch();   // Also for the DOS network
+#endif
 #if PM_WEB
  pm_webnet_poll();         // Web page (SD content)
 #endif
@@ -3654,6 +3668,9 @@ if (USB_Host_Enabled)
 #endif // BOARD_WM10||BOARD_PM20||BOARD_PM15
 #endif // USE_AUDIO
 
+#if CORE0_WATCHDOG
+  C0_STAGE(7);  // 100ms and 1s work
+#endif
 absolute_time_t pm_delay_delta=absolute_time_diff_us(get_absolute_time(), pm_cmd_100msdelay);
 // Portion of the code executed every 100ms for fast update code (Display)
 if (absolute_time_diff_us(get_absolute_time(), pm_cmd_100msdelay) < 0)
@@ -3758,9 +3775,15 @@ if (absolute_time_diff_us(get_absolute_time(), pm_cmd_100msdelay) < 0)
                PM_RetryWifi();
               }
           if (!dev_audiomix.dev_active && ++wifi_delay_counter>=WIFI_DELAY) {  // Signal level : slow, only without sound
-               PM_INFO("[WIFI] Get Status\n");
-               PM_Wifi_GetStatus();
                wifi_delay_counter=0;
+#if PM_WEB
+               // Nothing else runs while the chip prepares the answer : Not during a transfer, received frames would be lost
+               static uint32_t frames_before;
+               uint32_t frames_now = pm_webnet_frames + pm_webnet_lost, frames_new = frames_now - frames_before;
+               frames_before = frames_now;
+               if (frames_new < 100)
+#endif
+               PM_Wifi_GetStatus();
               }
          }
 #endif
@@ -3779,6 +3802,9 @@ if (multicore_fifo_rvalid())
   switch(multicore_fifo_pop_blocking())
    {
     case 0 :
+#if CORE0_WATCHDOG
+            C0_STAGE(8);  // PC command
+#endif
             BV_CmdRunning=PM_Command;  // To allow the BIOS to detect when the command really start
             PM_ExecCMD();
             BV_CmdRunning=0;

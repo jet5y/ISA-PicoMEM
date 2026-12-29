@@ -47,6 +47,8 @@ bool web_hdd_warning(uint8_t d, char *b, size_t size)
     return true;
 }
 
+extern "C" int pm_wifi_report(char *b, int size);
+
 int web_report(char *b, int size)
 {
     int n = snprintf(b, size, "Command %02X, status %02X, running %02X. PC state %02X, card state %02X, PC command %02X, waiting for %lu, source %u\nLast disk request: %lu ms ago (count %u). Sound devices: %lX\n",
@@ -55,6 +57,11 @@ int web_report(char *b, int size)
     n += snprintf(b + n, size - n, "Disk requests: %lu, average %lu us, longest %lu us\n", (unsigned long)PM_Int13h_Nb,
                   (unsigned long)(PM_Int13h_Nb ? PM_Int13h_TotalUs / PM_Int13h_Nb : 0), (unsigned long)PM_Int13h_MaxUs);
     PM_Int13h_Nb = 0; PM_Int13h_MaxUs = 0; PM_Int13h_TotalUs = 0;     // Since the last report
+    n += pm_wifi_report(b + n, size - n);
+    extern uint32_t g_c0_longest[9];               // pm_cmd.cpp : web, USB, keyboard, MIDI, CD, SB, sound, timed work, PC command
+    n += snprintf(b + n, size - n, "Longest wait in the card, us:");
+    for (int i = 0; i < 9; i++) { n += snprintf(b + n, size - n, " %lu", (unsigned long)g_c0_longest[i]); g_c0_longest[i] = 0; }
+    n += snprintf(b + n, size - n, "\n");
     n += pm_disk_report(b + n, size - n);
     n += dfs_report(b + n, size - n);
     if (dev_cdr_installed()) n += mke_report(b + n, size - n);

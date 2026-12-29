@@ -19,6 +19,8 @@
 #include <string.h>
 
 #include "pico/cyw43_arch.h"
+#include "hardware/gpio.h"
+#include "hardware/structs/io_bank0.h"
 #include "pico/multicore.h"
 #include "cyw43.h"
 #include "cyw43_stats.h"
@@ -38,6 +40,8 @@
 // -- These were ad-hoc constants in ne2000.c; kept verbatim. --
 #define WLC_GET_RATE ( (uint32_t)12 )
 #define WLC_GET_RSSI ( (uint32_t)127 )
+#define IOCTL_GET_INTERFERENCE 0x1a6       // As in the newer driver versions
+#define IOCTL_SET_INTERFERENCE 0x1a9
 
 // Trim helper (was a static in ne2000.c).
 static void cyw43be_trim(char *str) {
@@ -75,13 +79,18 @@ static char wifi_key[65] = "";
 // Public WiFi management API (formerly in ne2000.c)
 // ---------------------------------------------------------------------------
 
+static uint32_t status_long;               // Longest wait for the signal level, us
+
 void PM_Wifi_GetStatus(void)
 {
+    uint32_t t0 = time_us_32();
     PM_Wifi.Status = cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA);
     cyw43_ioctl(&cyw43_state, (uint32_t)WLC_GET_RSSI<<1,
                 sizeof(PM_Wifi.rssi), (uint8_t*)&PM_Wifi.rssi, CYW43_ITF_STA);
     cyw43_ioctl(&cyw43_state, (uint32_t)WLC_GET_RATE<<1,
                 sizeof(PM_Wifi.rate), (uint8_t*)&PM_Wifi.rate, CYW43_ITF_STA);
+    t0 = time_us_32() - t0;
+    if (t0 > status_long) status_long = t0;
     switch (PM_Wifi.Status) {
         case CYW43_LINK_DOWN:
             sprintf(PM_Wifi.StatusStr, " Err: Link Down"); break;
@@ -123,6 +132,41 @@ void PM_RetryWifi(void)
                                                       : CYW43_AUTH_OPEN);
 }
 
+static uint32_t wake_lost;                 // Lost wake up calls, for the problem report
+
+// From the main loop. When the chip has data, the interrupt of the driver turns itself off and asks for the background work.
+// In the Pico SDK, this request is lost if it comes at the end of cyw43_thread_exit() : async_context lock_release() has
+// already looked for work, and the low priority interrupt does nothing because the lock is still held.
+// Then nothing is received any more until the next use of the driver : uploads stopped for seconds and were cut.
+// The interrupt never stays off here if the request is not lost : the background work runs before the main loop.
+void pm_wifi_watch(void)
+{
+    if (!link_up || (io_bank0_hw->proc0_irq_ctrl.inte[CYW43_PIN_WL_HOST_WAKE / 8] &
+                     ((uint32_t)GPIO_IRQ_LEVEL_HIGH << (4 * (CYW43_PIN_WL_HOST_WAKE % 8))))) return;
+    wake_lost++;
+    cyw43_thread_enter();
+    cyw43_thread_exit();                   // Does the waiting work
+}
+
+// For the problem report of the web page
+int pm_wifi_report(char *b, int size)
+{
+    int32_t rssi = 0, rate = 0, mode = -1;
+    if (!link_up) return snprintf(b, size, "Wi-Fi: not connected\n");
+    cyw43_ioctl(&cyw43_state, (uint32_t)WLC_GET_RSSI<<1, sizeof rssi, (uint8_t*)&rssi, CYW43_ITF_STA);
+    cyw43_ioctl(&cyw43_state, (uint32_t)WLC_GET_RATE<<1, sizeof rate, (uint8_t*)&rate, CYW43_ITF_STA);
+    cyw43_ioctl(&cyw43_state, IOCTL_GET_INTERFERENCE, sizeof mode, (uint8_t*)&mode, CYW43_ITF_STA);
+    int n = snprintf(b, size, "Wi-Fi: signal %ld dB, rate %ld, interference mode %ld", (long)rssi, (long)rate / 2, (long)mode);
+#if PM_WEB
+    n += snprintf(b + n, size - n, ", frames %lu, lost %lu, no memory %lu, link lost %lu, not sent %lu, longest send %lu us, longest status %lu us",
+                  (unsigned long)pm_webnet_frames, (unsigned long)pm_webnet_lost, (unsigned long)pm_webnet_nomem, (unsigned long)pm_webnet_downs,
+                  (unsigned long)pm_webnet_txbad, (unsigned long)pm_webnet_txlong, (unsigned long)status_long);
+    pm_webnet_txlong = 0; status_long = 0;
+#endif
+    n += snprintf(b + n, size - n, ", lost wake up calls %lu\n", (unsigned long)wake_lost);
+    return n;
+}
+
 // 1 : Do not start the Wifi/Bluetooth chip if there is no wifi.txt and Bluetooth is Off
 #define PM_WIFI_NEEDS_CFG 1
 
@@ -158,6 +202,10 @@ uint8_t PM_ConnectWifi(void)
         PM_ERROR("[BT] Scanner initialization failed\n");
     }
     cyw43_wifi_set_up(&cyw43_state, CYW43_ITF_STA, true, CYW43_COUNTRY_CANADA);
+    // The default mode of the chip (4, with noise reduction) can make the receiver deaf during long transfers.
+    // Use 3, as proposed for the Pico SDK (raspberrypi/pico-sdk #3282)
+    uint32_t interference = 3;
+    cyw43_ioctl(&cyw43_state, IOCTL_SET_INTERFERENCE, sizeof interference, (uint8_t *)&interference, CYW43_ITF_STA);
     cyw43_wifi_get_mac(&cyw43_state, CYW43_ITF_STA, (uint8_t *)&PM_Wifi.cyw43_mac);
 
     if ((PM_Wifi.cyw43_mac[0] == 0) && (PM_Wifi.cyw43_mac[1] == 0) &&

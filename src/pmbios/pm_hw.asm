@@ -321,9 +321,15 @@ PM_SendCMD:
 	RET
 %endif
 ; First, check if ready to send a command
+; One wrong value read from the port must not stop the PC : Read again (65536 times) before the error
 Cmd_CheckReady:
+	PUSH CX
+	XOR CX,CX
+.Again:
 	IN AL,DX
 	OR AL,AL
+	LOOPNZ .Again
+	POP CX
 	JNZ Cmd_NotReady
 Cmd_Ready:
 	PUSH AX
@@ -339,9 +345,7 @@ Cmd_Ready:
   
 Cmd_NotReady:  ; If Unknown status, Ignore and retry (Should never happen, to debug)
 	CMP AL,STAT_LAST
-	JBE Display_StatusErr_SendCMD
-	CALL PM_Catch_Unknown_Status
-	JMP Cmd_CheckReady
+	JA Cmd_CheckReady
   
 Display_StatusErr_SendCMD:
 	CALL DISPLAY_Status
@@ -446,23 +450,28 @@ PM_WaitCMDLOOP:
 	IN AL,DX
 	CMP AL,STAT_READY
 	JE PM_WaitCMDOk2
-	NOP
-	NOP
 	CMP AL,STAT_CMDINPROGRESS
 	JE PM_WaitCMDLOOP
-	
-	CMP AL,STAT_LAST
-	JBE PM_WaitCMDLOOP_NoStatErr
-	CALL PM_Catch_Unknown_Status
-	JMP PM_WaitCMD_NotExpected  
-PM_WaitCMDLOOP_NoStatErr:
 
+; Not ready and not in progress : Read again, one wrong value must not stop the PC.
+; Ends with the Error status read two times, or any other status read 65536 times
+	PUSH CX
+	XOR CX,CX
+.Again:
+	IN AL,DX
+	CMP AL,STAT_CMDINPROGRESS
+	JBE .Good				; Ready or In progress : Continue
 	CMP AL,STAT_CMDERROR
+	LOOPNE .Again
+	POP CX
 	JNE PM_WaitCMD_NotExpected
 	INC DX
 	IN AL,DX				; Read the Error code from the Low Register
 	STC
 	RET
+.Good:
+	POP CX
+	JMP PM_WaitCMDLOOP
 PM_WaitCMD_NotExpected:  
 	PUSH AX
 	printstr_w STR_WCMErr	; Display Wait CMD Error (If return Status not Ready)
@@ -474,15 +483,6 @@ PM_WaitCMDOk2:
  	CLC 	; Ok
 	RET  
 
-PM_Catch_Unknown_Status:
-; I/O is FFh, try to catch on logic analyzer
-	MOV AL,0AAh
-	ADD DX,PORT_TEST ; Write to Test port generate an "IRQ"
-	OUT DX,AL
-  
-	MOV DX,PM_BasePort
-	RET
-  
 %if PM_Diag=1
 
 STR_Test DB 0x0D,0x0A,'Port 2A2 Test: ',0x0D,0x0A,0

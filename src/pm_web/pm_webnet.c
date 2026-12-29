@@ -9,6 +9,7 @@
 #include <string.h>
 #include "pico/cyw43_arch.h"
 #include "hardware/sync.h"
+#include "pico/multicore.h"
 #include "lwip/init.h"
 #include "lwip/netif.h"
 #include "lwip/etharp.h"
@@ -16,7 +17,7 @@
 #include "netif/ethernet.h"
 #include "lwip/timeouts.h"
 
-#define RX_SLOTS   8               // Power of 2
+#define RX_SLOTS   16              // Power of 2
 #define FRAME_SIZE 1520
 
 static struct { uint16_t len; uint8_t data[FRAME_SIZE]; } rx_ring[RX_SLOTS];
@@ -24,6 +25,7 @@ static volatile uint32_t rx_head, rx_tail;     // head : IRQ, tail : main loop
 static uint8_t tx_frame[FRAME_SIZE];
 static struct netif web_if;
 static volatile bool started, link_up;
+volatile uint32_t pm_webnet_frames, pm_webnet_lost, pm_webnet_nomem, pm_webnet_downs, pm_webnet_txbad, pm_webnet_txlong;   // For the problem report
 static volatile uint32_t our_ip;               // Network byte order, 0 if none
 
 u32_t sys_now(void) { return to_ms_since_boot(get_absolute_time()); }
@@ -59,18 +61,24 @@ bool pm_webnet_rx(const uint8_t *f, size_t len)
         memcpy(rx_ring[h % RX_SLOTS].data, f, len);
         __dmb();
         rx_head = h + 1;
-    }
+        pm_webnet_frames++;
+    } else pm_webnet_lost++;
     return only_us;
 }
 
-void pm_webnet_link(bool up) { link_up = up; }
+void pm_webnet_link(bool up) { if (link_up && !up) pm_webnet_downs++; link_up = up; }
 
 static err_t link_output(struct netif *n, struct pbuf *p)
 {
     (void)n;
     if (p->tot_len > FRAME_SIZE) return ERR_BUF;
     pbuf_copy_partial(p, tx_frame, p->tot_len, 0);
-    return cyw43_send_ethernet(&cyw43_state, CYW43_ITF_STA, p->tot_len, tx_frame, false) ? ERR_IF : ERR_OK;
+    uint32_t t = time_us_32();
+    int bad = cyw43_send_ethernet(&cyw43_state, CYW43_ITF_STA, p->tot_len, tx_frame, false);   // Can wait up to 1s
+    t = time_us_32() - t;
+    if (t > pm_webnet_txlong) pm_webnet_txlong = t;
+    if (bad) pm_webnet_txbad++;
+    return bad ? ERR_IF : ERR_OK;
 }
 
 static void on_status(struct netif *n) { our_ip = ip4_addr_get_u32(netif_ip4_addr(n)); }
@@ -110,12 +118,14 @@ void pm_webnet_poll(void)
     if (up != (bool)netif_is_link_up(&web_if)) {
         if (up) netif_set_link_up(&web_if); else netif_set_link_down(&web_if);
     }
-    uint32_t t = rx_tail;
-    if (t != rx_head) {                        // One frame per main loop turn
+    // Several frames per main loop turn, but a PC command does not wait for them
+    for (int i = 0; i < 4 && rx_tail != rx_head && (!i || !multicore_fifo_rvalid()); i++) {
+        uint32_t t = rx_tail;
         __dmb();
         uint16_t len = rx_ring[t % RX_SLOTS].len;
         struct pbuf *p = pbuf_alloc(PBUF_RAW, len, PBUF_POOL);
-        if (p) {
+        if (!p) pm_webnet_nomem++;
+        else {
             pbuf_take(p, rx_ring[t % RX_SLOTS].data, len);
             if (web_if.input(p, &web_if) != ERR_OK) pbuf_free(p);
         }
