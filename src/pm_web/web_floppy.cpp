@@ -6,15 +6,46 @@
 #include <strings.h>
 #include "ff.h"
 #include "../pm_defines.h"
+#include "../pm_gvars.h"
+#include "../pm_debug.h"
+#include "../pm_libs/pm_pccmd.h"
+#include "dev_audiomix.h"
+#include "pico/time.h"
 #include "../dosbox/bios_disk.h"
 #include "../pm_libs/pm_disk.h"
+#include <stddef.h>
 #include "web_floppy.h"
 #include "web_samefile.h"
 
 extern bool INT13_CDFDD_Active(void);              // bios_disk.cpp
 extern "C" bool pm_dfs_file_opened(const FIL *f);     // my_etherdfs/fs.c
 extern "C" bool cdi_file_opened(const FIL *f);        // cdrom_image_backend.c
+extern "C" uint32_t cd_image_size_mb(const char *fullpath);
+extern "C" bool dev_cdr_installed();                  // dev_cdrom_mke.cpp
+extern "C" void dev_cdr_mount_from_config();
+extern "C" bool PM_EnableSD(void);
 extern volatile uint8_t g_fdd_media_changed[2];   // bios_disk.cpp : INT 13h "disk changed" flags
+
+extern "C" int mke_report(char *b, int size);          // mke.c
+extern volatile uint8_t PM_Status, PM_Command;
+extern uint8_t PM_Int13h_LEDCount;
+extern uint32_t PM_DiskLED_LastUs, PCC_API_STATUS;
+extern uint32_t PM_Int13h_Nb, PM_Int13h_MaxUs;
+extern uint64_t PM_Int13h_TotalUs;
+int pm_disk_report(char *b, int size);
+
+int web_report(char *b, int size)
+{
+    int n = snprintf(b, size, "Command %02X, status %02X, running %02X. PC state %02X, card state %02X, PC command %02X, waiting for %lu, source %u\nLast disk request: %lu ms ago (count %u). Sound devices: %lX\n",
+                     PM_Command, PM_Status, BV_CmdRunning, PCCR_PCSTATE, PCCR_PMSTATE, PCCR_CMD, (unsigned long)PCC_API_STATUS, BV_PCCMD_SOURCE,
+                     (unsigned long)((time_us_32() - PM_DiskLED_LastUs) / 1000), PM_Int13h_LEDCount, (unsigned long)dev_audiomix.dev_active);
+    n += snprintf(b + n, size - n, "Disk requests: %lu, average %lu us, longest %lu us\n", (unsigned long)PM_Int13h_Nb,
+                  (unsigned long)(PM_Int13h_Nb ? PM_Int13h_TotalUs / PM_Int13h_Nb : 0), (unsigned long)PM_Int13h_MaxUs);
+    PM_Int13h_Nb = 0; PM_Int13h_MaxUs = 0; PM_Int13h_TotalUs = 0;     // Since the last report
+    n += pm_disk_report(b + n, size - n);
+    if (dev_cdr_installed()) n += mke_report(b + n, size - n);
+    return n;
+}
 
 static bool name_ok(const char *n)                // Same characters as CMD_FDD_Mount
 {
@@ -241,6 +272,7 @@ static const FIL *bk_file;                      // Image of the PC, NULL : No ba
 static FATFS *bk_fs;
 static DWORD bk_clust;
 static uint8_t bk_dirty[WEB_BACKUP_PARTS / 8];
+static bool bk_touched;
 
 static uint32_t writes[6];                       // Never 0 when the PC uses the image
 
@@ -248,6 +280,7 @@ void web_backup_write(const FIL *f, uint32_t pos)
 {
     for (int i = 0; i < 6; i++) if (f == (i < 2 ? &FDDfile[i] : &HDDfile[i - 2])) writes[i]++;
     if (f != bk_file) return;
+    bk_touched = true;
     pos /= WEB_BACKUP_PART;
     bk_dirty[pos / 8] |= (uint8_t)(1u << (pos % 8));
 }
@@ -260,6 +293,7 @@ bool web_backup_begin(const FIL *f)
         const FIL *m = mounted(i);
         if (!m || m->obj.fs != f->obj.fs || m->obj.sclust != f->obj.sclust) continue;
         memset(bk_dirty, 0, sizeof bk_dirty);
+        bk_touched = false;
         bk_fs = f->obj.fs; bk_clust = f->obj.sclust;
         bk_file = m;
         return true;
@@ -275,6 +309,8 @@ bool web_backup_is(const FIL *f)
 }
 
 void web_backup_part(unsigned part) { bk_dirty[part / 8] &= (uint8_t)~(1u << (part % 8)); }
+
+bool web_backup_touched(void) { return bk_touched; }
 
 int web_backup_dirty(int part)
 {
@@ -304,11 +340,64 @@ bool web_image_maybe(const char *name, FSIZE_t size)
     return false;
 }
 
+bool web_hdd_next(const FIL *f)                   // Needed by the next start of the PC
+{
+    for (int i = 0; i < 4; i++)
+        if (hdd_old[i].changed && hdd_old[i].fs == f->obj.fs && hdd_old[i].clust && hdd_old[i].clust == f->obj.sclust) return true;
+    return false;
+}
+
+web_floppy_res_t web_cd_set(const char *path)
+{
+    static FILINFO fi;                            // Too big for the stack
+    static char full[96];
+    if (!dev_cdr_installed()) return WF_BUSY;
+    if (strcmp(path, "/") == 0) {
+        PM_Config->CDR.name[0] = 0;
+        PM_Config->CDR.size = 0;
+        PM_Config->CDRPath[0] = 0;
+    } else {
+        if (strncasecmp(path, "/CDROM/", 7) != 0) return WF_NAME;
+        path += 7;
+        const char *name = strrchr(path, '/');
+        name = name ? name + 1 : path;
+        size_t dir = (size_t)(name - path), n = strlen(name);
+        if (n < 5) return WF_NAME;
+        n -= 4;
+        const bool cue = strcasecmp(name + n, ".cue") == 0;
+        if ((!cue && strcasecmp(name + n, ".iso") != 0) || n >= sizeof PM_Config->CDR.name || dir >= sizeof PM_Config->CDRPath || !name_ok(name)) return WF_NAME;
+        snprintf(full, sizeof full, "0:/CDROM/%s", path);
+        FRESULT fr = f_stat(full, &fi);
+        if (fr == FR_NO_FILE || fr == FR_NO_PATH || fr == FR_INVALID_NAME || (fr == FR_OK && (fi.fattrib & AM_DIR))) return WF_NOT_FOUND;
+        if (fr != FR_OK) return WF_SD;
+        const uint32_t mb = cd_image_size_mb(full);
+        if (cue) {                                // The .iso would be used
+            strcpy(full + strlen(full) - 3, "iso");
+            if (f_stat(full, &fi) == FR_OK) return WF_TWIN;
+        }
+        memcpy(PM_Config->CDRPath, path, dir); PM_Config->CDRPath[dir] = 0;
+        memcpy(PM_Config->CDR.name, name, n);  PM_Config->CDR.name[n] = 0;
+        PM_Config->CDR.size = (uint16_t)mb;
+    }
+    dev_cdr_mount_from_config();
+    const pm_cfg_part_t part[2] = {
+        { offsetof(PMCFG_t, CDR),     &PM_Config->CDR,    sizeof PM_Config->CDR },
+        { offsetof(PMCFG_t, CDRPath), PM_Config->CDRPath, sizeof PM_Config->CDRPath } };
+    PM_EnableSD();                                // The mount can have given the bus back to the PSRAM
+    return pm_SaveConfigParts(part, 2) ? WF_OK : WF_NOT_SAVED;
+}
+
+bool web_cd_name(char *text, size_t size)
+{
+    if (!dev_cdr_installed()) return false;
+    if (!PM_Config->CDR.name[0]) snprintf(text, size, "no disc");
+      else snprintf(text, size, "%.63s%.13s", PM_Config->CDRPath, PM_Config->CDR.name);
+    return true;
+}
+
 bool web_file_busy(const FIL *f)
 {
-    for (int i = 0; i < 4; i++)                   // Needed by the next start of the PC
-        if (hdd_old[i].changed && hdd_old[i].fs == f->obj.fs && hdd_old[i].clust && hdd_old[i].clust == f->obj.sclust) return true;
-    return web_image_in_use(f) || pm_dfs_file_opened(f) || cdi_file_opened(f);
+    return web_hdd_next(f) || web_image_in_use(f) || pm_dfs_file_opened(f) || cdi_file_opened(f);
 }
 
 static bool inside(const char *folder, const char *root, const char *sub)

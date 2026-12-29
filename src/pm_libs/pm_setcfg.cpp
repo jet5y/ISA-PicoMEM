@@ -27,6 +27,7 @@ static void live(pm_setcfg_t *s)
     s->ems_port = PM_Config->EMS_Port;   s->ems_addr = PM_Config->EMS_Addr;
     s->net_port = PM_Config->ne2000Port; s->net_irq = PM_Config->ne2000IRQ;
     s->fast = PM_Config->FastBoot;       s->rtc = PM_Config->UseRTC;
+    s->cd_port = PM_Config->MKE_Port;
 }
 
 void pm_setcfg_get(bool next, pm_setcfg_t *s) { if (next && pending) *s = next_cfg; else live(s); }
@@ -35,7 +36,7 @@ void pm_setcfg_text(bool next, char *t, size_t size)
 {
     pm_setcfg_t s;
     pm_setcfg_get(next, &s);
-    snprintf(t, size, "%u-%u-%u-%u-%x-%u-%u-%u", s.pmram, s.psram, s.ems_port, s.ems_addr, s.net_port, s.net_irq, s.fast, s.rtc);
+    snprintf(t, size, "%u-%u-%u-%u-%x-%u-%u-%u-%x", s.pmram, s.psram, s.ems_port, s.ems_addr, s.net_port, s.net_irq, s.fast, s.rtc, s.cd_port);
 }
 
 static bool psram_ok(void) { return BV_PSRAMInit < 0xF0; }   // Same test as the BIOS
@@ -55,7 +56,7 @@ bool pm_setcfg_port_free(const pm_setcfg_t *s, uint16_t port, uint16_t n)
         { (uint16_t)(s->ems_port && s->ems_port < EMS_PORT_NB ? EMS_Port_List[s->ems_port] << 3 : 0), 8 },
         { s->net_port, 32 },
         { (uint16_t)(s->rtc ? 0x2C0 : 0), 32 },
-        { PM_Config->MKE_Port, 8 } };
+        { s->cd_port, 8 } };
     for (auto &x : u) if (x.port && port < x.port + x.size && x.port < port + n) return false;
     return true;
 }
@@ -76,17 +77,19 @@ static bool number(const char **p, unsigned base, unsigned *v)
 
 static pm_setcfg_res_t check(const char *t, pm_setcfg_t *s)
 {
-    unsigned v[8];
+    unsigned v[9];
     pm_setcfg_t now;
     live(&now);
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 9; i++) {
         if (i && *t++ != '-') return ST_CFG_BAD;
-        if (!number(&t, i == 4 ? 16 : 10, &v[i])) return ST_CFG_BAD;
+        if (!number(&t, i == 4 || i == 8 ? 16 : 10, &v[i])) return ST_CFG_BAD;
     }
     if (*t || v[0] > 1 || v[1] > 1 || v[2] >= EMS_PORT_NB || v[3] >= EMS_ADDR_NB || v[6] > 1 || v[7] > 1) return ST_CFG_BAD;
     // The network card : values of the PicoMEM setup menu, or not changed
     if (v[4] != now.net_port && v[4] && (v[4] < 0x300 || v[4] > 0x380 || v[4] % 32)) return ST_CFG_BAD;
     if (v[5] != now.net_irq && v[5] != 3 && v[5] != 5 && v[5] != 7) return ST_CFG_BAD;
+    if (v[8] != now.cd_port && v[8] && v[8] != 0x250 && v[8] != 0x260 && v[8] != 0x270) return ST_CFG_BAD;
+    s->cd_port = (uint16_t)v[8];
     s->pmram = (uint8_t)v[0]; s->psram = (uint8_t)v[1]; s->ems_port = (uint8_t)v[2]; s->ems_addr = (uint8_t)v[3];
     s->net_port = (uint16_t)v[4]; s->net_irq = (uint8_t)v[5]; s->fast = (uint8_t)v[6]; s->rtc = (uint8_t)v[7];
 
@@ -110,6 +113,11 @@ static pm_setcfg_res_t check(const char *t, pm_setcfg_t *s)
         if (!pm_setcfg_port_free(&o, s->net_port, 32) || !pm_soundcfg_port_free(s->net_port, 32)) return ST_CFG_PORT;
         o.net_port = s->net_port;
     }
+    if (s->cd_port && s->cd_port != now.cd_port) {
+        o.cd_port = 0;
+        if (!pm_setcfg_port_free(&o, s->cd_port, 8) || !pm_soundcfg_port_free(s->cd_port, 8)) return ST_CFG_PORT;
+        o.cd_port = s->cd_port;
+    }
     if (s->rtc && !now.rtc) {
         o.rtc = 0;
         if (!pm_setcfg_port_free(&o, 0x2C0, 32) || !pm_soundcfg_port_free(0x2C0, 32)) return ST_CFG_PORT;
@@ -130,7 +138,8 @@ pm_setcfg_res_t pm_setcfg_set(const char *text)
         { offsetof(PMCFG_t, ne2000Port), &s.net_port, 2 },
         { offsetof(PMCFG_t, ne2000IRQ),  &s.net_irq,  1 },
         { offsetof(PMCFG_t, FastBoot),   &s.fast,     1 },
-        { offsetof(PMCFG_t, UseRTC),     &s.rtc,      1 } };
+        { offsetof(PMCFG_t, UseRTC),     &s.rtc,      1 },
+        { offsetof(PMCFG_t, MKE_Port),   &s.cd_port,  2 } };
     bool ok = PM_EnableSD() && pm_SaveConfigParts(part, sizeof part / sizeof part[0]);
     PM_PICO_EnablePSRAM();
     if (!ok) return ST_CFG_SD;
@@ -138,7 +147,7 @@ pm_setcfg_res_t pm_setcfg_set(const char *text)
     live(&now);
     next_cfg = s;
     pending = s.pmram != now.pmram || s.psram != now.psram || s.ems_port != now.ems_port || s.ems_addr != now.ems_addr ||
-              s.net_port != now.net_port || s.net_irq != now.net_irq || s.fast != now.fast || s.rtc != now.rtc;
+              s.net_port != now.net_port || s.net_irq != now.net_irq || s.fast != now.fast || s.rtc != now.rtc || s.cd_port != now.cd_port;
     return ST_CFG_OK;
 }
 
@@ -150,5 +159,6 @@ void pm_setcfg_boot(void)
     PM_Config->EMS_Port = next_cfg.ems_port;   PM_Config->EMS_Addr = next_cfg.ems_addr;
     PM_Config->ne2000Port = next_cfg.net_port; PM_Config->ne2000IRQ = next_cfg.net_irq;
     PM_Config->FastBoot = next_cfg.fast;       PM_Config->UseRTC = next_cfg.rtc;
+    PM_Config->MKE_Port = next_cfg.cd_port;
     PM_INFO("[CFG] Settings of the web page applied\n");
 }

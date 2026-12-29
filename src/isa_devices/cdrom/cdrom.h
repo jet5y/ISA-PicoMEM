@@ -151,8 +151,13 @@ typedef struct cdrom {
     volatile uint8_t req_m;
     volatile uint8_t req_s;
     volatile uint8_t req_f;
-    volatile uint8_t req_cur;
+    volatile uint8_t req_cur;     // Only used by cdrom_read_data
     volatile uint8_t req_total;
+    volatile uint32_t req_id;     // Changed for each read request
+    volatile uint32_t req_done;   // = req_id : nothing to read
+    uint32_t req_seen;            // Request started by cdrom_read_data
+    volatile uint32_t aud_id;     // Changed for each play, seek or stop
+    volatile uint32_t aud_seen;   // = aud_id : the audio buffers are for the current position
 
     uint8_t media_changed;        
     cdrom_image_command_t image_command;
@@ -223,6 +228,15 @@ void cdrom_fifo_write_multiple(cdrom_fifo_t *fifo, const uint8_t *data, size_t d
 uint16_t cdrom_fifo_level(cdrom_fifo_t *fifo);
 uint8_t cdrom_fifo_read(cdrom_fifo_t *fifo);
 void cdrom_fifo_clear(cdrom_fifo_t *fifo);
+
+// The PC commands are executed by the Core 1, the disc is read by the Core 0 : what both change is protected
+// Keep it short, and never read the SD between the two
+void cdrom_lock_init(void);
+uint32_t cdrom_lock(void);
+void cdrom_unlock(uint32_t save);
+void cdrom_read_request(cdrom_t *dev, uint8_t m, uint8_t s, uint8_t f, uint8_t total);  // Locked by the caller
+void cdrom_read_cancel(cdrom_t *dev);                                                   // Locked by the caller
+void cdrom_audio_sync(cdrom_t *dev);   // Core 0 : forget the sound of the previous position
 
 void cdrom_read_data(cdrom_t *dev);
 void cdrom_tasks(cdrom_t *dev);

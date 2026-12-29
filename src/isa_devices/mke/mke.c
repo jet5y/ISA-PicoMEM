@@ -62,9 +62,11 @@ Data    (input)     = base + 2  (base)
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include "pico/time.h"
 
-#define mke_log printf
-//#define mke_log(fmt, ...)
+//#define mke_log printf
+#define mke_log(fmt, ...)   // Called by the bus core with the CD lock
 
 #define MKE_STATUS_FIFO_SIZE  32
 #define MKE_DATA_FIFO_SIZE    4096
@@ -89,7 +91,12 @@ mke_t mke;
 
 void media_update();
 
-void MKE_COMMAND(uint8_t value) {  
+// The last commands of the PC, for the problem report of the web page
+#define MKE_LOG 24
+static struct { uint32_t us; uint8_t c[7]; } mke_last[MKE_LOG];
+static uint32_t mke_last_nb;
+
+static void mke_do_command(uint8_t value) {  
     uint16_t i,len;
     uint8_t x[12];//this is wasteful handling of buffers for compatibility, but will optimize later.
     subchannel_t subc;
@@ -101,6 +108,7 @@ void MKE_COMMAND(uint8_t value) {
 
     if(mke.command_buffer[0] == CMD1_ABORT) {
         mke_log("CMD_ABORT\n");
+        cdrom_read_cancel(&cdrom);
         cdrom_fifo_clear(&cdrom.info_fifo);
         mke.command_buffer[0]=0;
         mke.command_buffer_pending=7;
@@ -108,7 +116,11 @@ void MKE_COMMAND(uint8_t value) {
     }
 
     if(!mke.command_buffer_pending && mke.command_buffer[0]) { // We are done and we have a command        
-      //  if (mke.command_buffer[0]!=5) mke_log("MKE CMD %02x\n",mke.command_buffer[0]);
+        // The same command sent again and again is written once
+        uint32_t ln = mke_last_nb;
+        if (!ln || memcmp(mke_last[(ln-1)%MKE_LOG].c,mke.command_buffer,7)) mke_last_nb = ++ln;
+        memcpy(mke_last[(ln-1)%MKE_LOG].c,mke.command_buffer,7);
+        mke_last[(ln-1)%MKE_LOG].us = time_us_32();
         switch(mke.command_buffer[0]) { 
             case 06: //TRAY OUT
                 cdrom_fifo_clear(&cdrom.info_fifo);
@@ -125,13 +137,7 @@ void MKE_COMMAND(uint8_t value) {
                 mke.tray_open=false;
                 break;
             case CMD1_READ:                
-                cdrom.req_m=mke.command_buffer[1];
-                cdrom.req_s=mke.command_buffer[2];
-                cdrom.req_f=mke.command_buffer[3];
-                cdrom.req_cur=0;            
-                cdrom.req_total=mke.command_buffer[6];
-                /* printf("r %u ", cdrom.req_total); */
-                cdrom_fifo_clear(&cdrom.info_fifo);                                                                                            
+                cdrom_read_request(&cdrom, mke.command_buffer[1], mke.command_buffer[2], mke.command_buffer[3], mke.command_buffer[6]);
                 break;
             case CMD1_READSUBQ:                
                 cdrom_get_subq(&cdrom,(uint8_t *)&x);    
@@ -263,6 +269,18 @@ void MKE_COMMAND(uint8_t value) {
                 cdrom_fifo_clear(&cdrom.info_fifo);                                
                 cdrom_output_status(&cdrom);                
                 break;
+            case CMD1_RESET:  // No status is sent, the PC asks for it later
+                cdrom_read_cancel(&cdrom);
+                cdrom_fifo_clear(&cdrom.info_fifo);
+                cdrom_stop(&cdrom);
+                memset(cdrom.errors,0,sizeof cdrom.errors);
+                cdrom_error(&cdrom,0x12);   // Power on or reset : the driver checks that it gets this one
+                break;
+            case CMD1_LOCK_CTL:
+            case CMD1_SPINUP:
+                cdrom_fifo_clear(&cdrom.info_fifo);
+                cdrom_output_status(&cdrom);
+                break;
             default:
                 mke_log("[MKE] Unknown Command [%02x]\n",mke.command_buffer[0]);
         }
@@ -274,6 +292,12 @@ void MKE_COMMAND(uint8_t value) {
     }        
 }
 
+
+void MKE_COMMAND(uint8_t value) {
+    uint32_t l = cdrom_lock();
+    mke_do_command(value);
+    cdrom_unlock(l);
+}
 
 void MKE_WRITE(uint16_t address, uint8_t value) {    
     if(mke.enable_register && ((address & 0xF) != 3)) {
@@ -290,9 +314,12 @@ void MKE_WRITE(uint16_t address, uint8_t value) {
             break;
         case 3:
             mke.enable_register=value;
+            // A driver selects the drive before it looks for it : forget a command not complete (something else wrote to
+            // the port), or all the next commands are shifted and the drive is never found
+            if(mke.command_buffer_pending<7) { mke.command_buffer_pending=0; mke.command_buffer[0]=0; }
+            mke.data_select=0;
             break;
         default:
-            printf("w %03x %02x\n", address, value);
             break;
     }    
 }
@@ -334,9 +361,9 @@ uint8_t MKE_READ(uint16_t address) {
                 break;
         default:
             /* mke_log("MKE Unknown Read Address: %03x\n",address); */
-            printf("MKE Unknown Read Address: %03x\n",address);
             break;
     }
+    return 0xFF;
 }
 
 // unallocate the fifos
@@ -354,7 +381,18 @@ void mke_disable() {
 
 // MKE init is globally allocate fifos and reset the state machine
 // Fail if any of the fifo allocations fail.  This is a fatal error.
+// The PC restarts : Nothing must stay from the previous session
+void mke_restart() {
+    uint32_t l = cdrom_lock();
+    memset(&mke,0,sizeof mke);
+    mke.command_buffer_pending=7;
+    cdrom_read_cancel(&cdrom);
+    cdrom_fifo_clear(&cdrom.info_fifo);
+    cdrom_unlock(l);
+}
+
 bool mke_init() {
+    cdrom_lock_init();
     cdrom_fifo_init(&cdrom.data_fifo,MKE_DATA_FIFO_SIZE);
     cdrom_fifo_init(&cdrom.info_fifo,MKE_STATUS_FIFO_SIZE);
     if (!cdrom.data_fifo.data || !cdrom.info_fifo.data) {
@@ -370,6 +408,21 @@ bool mke_init() {
     mke.command_buffer_pending=7;
     cdrom.sound_on=1;
     return true;
+}
+
+// Text for the problem report, return its size
+int mke_report(char *b, int size) {
+    uint32_t now = time_us_32();
+    int n = snprintf(b,size,"CD: disc %d, music %d at %lu to %lu, read %lu/%lu sector %u of %u, data %u, answer %u, error %02X\nLast CD commands, seconds ago:\n",
+        cdrom.disk_loaded, cdrom.cd_status, (unsigned long)cdrom.seek_pos, (unsigned long)cdrom.cd_end, (unsigned long)cdrom.req_done, (unsigned long)cdrom.req_id,
+        cdrom.req_cur, cdrom.req_total, cdrom_fifo_level(&cdrom.data_fifo), cdrom_fifo_level(&cdrom.info_fifo), cdrom.errors[1]);
+    uint32_t nb = mke_last_nb;
+    for (uint32_t i = nb > MKE_LOG ? nb - MKE_LOG : 0; i < nb && n < size - 48; i++) {
+        uint8_t *c = mke_last[i%MKE_LOG].c;
+        uint32_t ms = (now - mke_last[i%MKE_LOG].us) / 1000;
+        n += snprintf(b+n,size-n,"%lu.%03lu: %02X %02X %02X %02X %02X %02X %02X\n",(unsigned long)(ms/1000),(unsigned long)(ms%1000),c[0],c[1],c[2],c[3],c[4],c[5],c[6]);
+    }
+    return n;
 }
 
 #endif // USE_CDROM

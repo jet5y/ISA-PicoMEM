@@ -175,6 +175,7 @@ for (int i=0;i<4;i++)   // Try to mix 4 Buffers before giving some time for the 
          // CD-DA (Red Book) -- adds+clamps into the buffer; cheap no-op
          // unless a disc is playing, so no dev_active flag to manage.
          if (dev_audiomix.dev_active & AD_CD) {         
+            cdrom_audio_sync(&cdrom);   // New position or stop : no more old sound
             if (UseSD) cdrom_audio_callback(&cdrom, AUDIO_FIFO_SIZE - STEREO_SAMPLES_PER_SECTOR);      
             dev_cdr_mixaudio((int16_t*) buffer,PM_SAMPLES_PER_BUFFER,UseSD);
 #if USE_CD_AUDIO_FIFO

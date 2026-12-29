@@ -219,3 +219,39 @@ void isa_dma_transfer(uint8_t channel)
                   (uint16_t) (isa_dma.dma_c_adress+isa_dma.to_transfer),(int16_t) (isa_dma.dma_remain-isa_dma.to_transfer-1));
   
 }
+
+// The board can receive bytes by DMA, but it can't send them : The PicoMEM IRQ of the BIOS writes the byte.
+// Used for the answer of the Sound Blaster command E2. Finished when isa_dma.vdma_wait_irq is false.
+// The BIOS reads the address in the DMA controller (Many mainboards don't send these ports to the ISA bus) and
+// refuses if the channel is not prepared for a few bytes in the DOS memory.
+#if BOARD_PM20
+static bool dma_byte_lost=false;             // The last request had no answer
+bool isa_dma_byte_to_pc(uint8_t channel,uint8_t value)
+{
+  if (channel!=1) return false;              // The BIOS code is for the channel 1 only
+  if (isa_dma.vdma_wait_irq || BV_IRQ==0) return false;
+  isa_dma.to_transfer=0;                     // Nothing for the receive buffer when acknowledged
+  isa_dma.dma_remain=0;
+  PM_DP_RAM[OFFS_IRQ_PARAM]=value;
+  PM_DP_RAM[OFFS_IRQ_PARAM+14]=0x80|channel; // Bit 7 : Write one byte
+  PM_DP_RAM[OFFS_IRQ_PARAM+15]=0;            // Result
+  isa_dma.vdma_wait_irq=true;
+  isa_pm_irq_raise(IRQ_R_DMACOPY,1,dma_byte_lost);
+  dma_byte_lost=false;
+  return true;
+}
+
+// True if the BIOS has written the byte
+bool isa_dma_byte_done()
+{
+  return PM_DP_RAM[OFFS_IRQ_PARAM+15]==1;
+}
+
+// The PC did not take the interrupt : It must not write the byte later
+void isa_dma_byte_cancel()
+{
+  SVAR_IRQ->IRR_list[IRQ_R_DMACOPY]=0;
+  dma_byte_lost=true;
+  isa_dma.vdma_wait_irq=false;
+}
+#endif

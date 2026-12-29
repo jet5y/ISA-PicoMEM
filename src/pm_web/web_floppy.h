@@ -30,6 +30,13 @@ void web_backup_write(const FIL *f, uint32_t pos);              // Called for ea
 bool web_backup_begin(const FIL *f);                            // False if the image is not in use, or too big
 bool web_backup_is(const FIL *f);                               // The backup of this image is in progress
 void web_backup_part(unsigned part);                            // This part is going to be read
+bool web_backup_touched(void);                                  // The PC has written since the start
+bool web_hdd_next(const FIL *f);                                // Not used now, but by the next start of the PC
+
+// CD-ROM image : like "/CDROM/GAMES/DISC.CUE", "/" to eject. The SD must be enabled
+web_floppy_res_t web_cd_set(const char *path);
+int  web_report(char *text, int size);                           // What the PC and the card are doing, when the PC is blocked
+bool web_cd_name(char *text, size_t size);                      // False if the CD drive is off
 int  web_backup_dirty(int part);                                // Next part to read again, from this one. -1 : None
 bool web_image_in_use(const FIL *f);                            // Exact, for an open file
 uint32_t web_image_writes(const FIL *f);                        // Changes each time the PC writes to this image

@@ -184,6 +184,12 @@ bin_close(void *priv)
 static track_file_t *
 bin_init(const char *filename, int *error)
 {
+    // A disc with a lot of files : Refuse it, malloc would stop the Pico
+    extern bool pm_ram_available(uint32_t size);
+    if (!pm_ram_available(sizeof(track_file_t) + sizeof(FIL) + 4096)) {   // + the list of tracks
+        *error = 2;
+        return NULL;
+    }
     track_file_t *tf = (track_file_t *) malloc(sizeof(track_file_t));
     struct stat   stats;
     
@@ -526,6 +532,14 @@ cdi_read_audio_sectors(cd_img_t *cdi, uint8_t *buffer, uint32_t sector, uint32_t
 
     /* clip to track boundary */
     uint32_t track_end = trk->start + trk->length;
+    if (sector >= track_end) {
+        /* Gap before the next track, not in the file of this one (one .bin for each track) : silence, or the music stops */
+        uint32_t next = cdi->tracks[track + 1].start;
+        if (num > next - sector)
+            num = next - sector;
+        memset(buffer, 0, num * RAW_SECTOR_SIZE);
+        return (int) num;
+    }
     if (sector + num > track_end)
         num = track_end - sector;
     if (num == 0)

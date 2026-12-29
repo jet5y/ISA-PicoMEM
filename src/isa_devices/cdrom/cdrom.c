@@ -33,6 +33,7 @@
 #include "pico/multicore.h"
 #include "pico/time.h"      // time_us_64() for slow-SD-read diagnostics
 #include "hardware/structs/timer.h"
+#include "hardware/sync.h"
 #include "../../audio_devices/volctrl.h"
 
 #include "dev_cdrom_mke.h"  // PicoMEM, needed to enabled the CD audio mixer when a CD is playing
@@ -134,6 +135,14 @@ bcd2bin(uint8_t x)
 }
 */
 
+static spin_lock_t *cd_lk;
+
+void cdrom_lock_init(void) {
+    if (!cd_lk) cd_lk = spin_lock_init(spin_lock_claim_unused(true));
+}
+uint32_t cdrom_lock(void) { return spin_lock_blocking(cd_lk); }
+void cdrom_unlock(uint32_t save) { spin_unlock(cd_lk, save); }
+
 void cdrom_tasks(cdrom_t *dev) {
     // Will almost always be CD_COMMAND_NONE, so use __builtin_expect to tell the compiler
     switch (__builtin_expect(dev->image_command, CD_COMMAND_NONE)) {
@@ -153,6 +162,7 @@ void cdrom_tasks(cdrom_t *dev) {
     case CD_COMMAND_IMAGE_LOAD:
         PM_INFO("[CDR] Task Load image\n");
         cdrom_errorstr_clear();
+        { uint32_t l = cdrom_lock(); cdrom_stop(dev); cdrom_unlock(l); }   // Forget the sound of the previous disc
         if (dev->disk_loaded) {
             dev->disk_loaded = 0;
             dev->media_changed = 1;
@@ -236,7 +246,7 @@ uint8_t cdrom_fifo_read(cdrom_fifo_t *fifo) {
 void cdrom_fifo_clear(cdrom_fifo_t *fifo) {
     if(cdrom_fifo_level(fifo)) {    
         PM_INFO("*** DISCARD %u *** (%p)\n",cdrom_fifo_level(fifo),fifo);
-        fifo->tail = fifo->head;        
+        fifo->head = fifo->tail;   // Not the tail : it must stay on a sector boundary for the data
     }
 }
 
@@ -246,12 +256,7 @@ cdrom_stop(cdrom_t *dev)
 {
     if (dev->cd_status > CD_STATUS_DATA_ONLY)
         dev->cd_status = CD_STATUS_STOPPED;
-    dev->audio_staging_sectors = 0;
-    dev->audio_staging_index = 0;
-    dev->audio_sector_consumed_pairs = 0;
-#if USE_CD_AUDIO_FIFO
-    fifo_reset(&dev->audio_fifo);
-#endif
+    dev->aud_id++;   // cdrom_audio_sync() will empty the buffers
 }
 
 uint8_t cdrom_seek(cdrom_t *dev, int m, int s, int f) {
@@ -266,6 +271,62 @@ uint8_t cdrom_seek(cdrom_t *dev, int m, int s, int f) {
     return 1;
 }
 
+// Called by the Core 0 before it uses the audio buffers : only the Core 0 changes them
+void cdrom_audio_sync(cdrom_t *dev) {
+    if (dev->aud_seen == dev->aud_id) return;
+    uint32_t l = cdrom_lock();
+    dev->aud_seen = dev->aud_id;
+    dev->audio_staging_sectors = 0;
+    dev->audio_staging_index = 0;
+    dev->audio_sector_consumed_pairs = 0;
+#if USE_CD_AUDIO_FIFO
+    fifo_reset(&dev->audio_fifo);
+#endif
+    cdrom_unlock(l);
+}
+
+// Read the next sectors to play. The PC can change the position during the read : the result is then forgotten
+// Return false if there is nothing to play
+static bool cdrom_audio_read_batch(cdrom_t *dev) {
+    uint32_t l = cdrom_lock();
+    if (dev->aud_seen != dev->aud_id || dev->cd_status != CD_STATUS_PLAYING) { cdrom_unlock(l); return false; }
+    uint32_t pos = dev->seek_pos;
+    if (pos >= dev->cd_end) {
+        dev->cd_status = CD_STATUS_PLAYING_COMPLETED;
+        cdrom_unlock(l);
+        return false;
+    }
+    uint32_t batch = dev->cd_end - pos;
+    cdrom_unlock(l);
+    if (batch > AUDIO_SECTOR_BATCH) batch = AUDIO_SECTOR_BATCH;
+
+    int sectors_read;
+    if (dev->audio_muted_soft) {
+        memset(dev->audio_sector_buffer, 0, batch * RAW_SECTOR_SIZE);
+        sectors_read = batch;
+    } else {
+        uint64_t t0 = time_us_64();
+        sectors_read = dev->ops ? dev->ops->read_audio_sectors(dev, dev->audio_sector_buffer, pos, batch) : 0;
+        cd_audio_warn_if_slow(dev->id, batch, time_us_64() - t0);
+    }
+
+    l = cdrom_lock();
+    bool ok = (dev->aud_seen == dev->aud_id);
+    if (ok) {
+        if (sectors_read > 0) {
+            dev->seek_pos = pos + sectors_read;
+            dev->audio_staging_sectors = sectors_read;
+            dev->audio_staging_index = 0;
+            dev->audio_sector_consumed_pairs = 0;
+        } else {
+            if (dev->cd_status == CD_STATUS_PLAYING) dev->cd_status = CD_STATUS_STOPPED;
+            ok = false;
+        }
+    }
+    cdrom_unlock(l);
+    return ok;
+}
+
 #if USE_CD_AUDIO_FIFO
 audio_fifo_t* cdrom_audio_fifo_peek(cdrom_t *dev) {
     return &dev->audio_fifo;
@@ -277,6 +338,7 @@ void cdrom_audio_fifo_init(cdrom_t *dev) {
 bool cdrom_audio_callback(cdrom_t *dev, uint32_t len) {
     bool ret = true;
 
+    cdrom_audio_sync(dev);
     if (dev->cd_status != CD_STATUS_PLAYING) return false;
     dev_cdrom_mke.delay=0;  // Continue mixing
 
@@ -290,36 +352,7 @@ bool cdrom_audio_callback(cdrom_t *dev, uint32_t len) {
 
         // Read a new batch when the staging buffer is exhausted
         if (dev->audio_staging_index >= dev->audio_staging_sectors) {
-            if (dev->seek_pos >= dev->cd_end) {
-                cdrom_log("CD-ROM %i: Playing completed (reached cd_end)\n", dev->id);
-                dev->cd_status = CD_STATUS_PLAYING_COMPLETED;
-                ret = false;
-                break;
-            }
-
-            uint32_t avail = dev->cd_end - dev->seek_pos;
-            uint32_t batch = (avail < AUDIO_SECTOR_BATCH) ? avail : AUDIO_SECTOR_BATCH;
-            int sectors_read;
-
-            if (dev->audio_muted_soft) {
-                cdrom_log("CD-ROM %i: Muted. Faking batch read of %u sectors with silence.\n", dev->id, batch);
-                memset(dev->audio_sector_buffer, 0, batch * RAW_SECTOR_SIZE);
-                sectors_read = batch;
-            } else {
-                uint64_t t0 = time_us_64();
-                sectors_read = dev->ops->read_audio_sectors(dev, dev->audio_sector_buffer, dev->seek_pos, batch);
-                cd_audio_warn_if_slow(dev->id, batch, time_us_64() - t0);
-            }
-
-            if (sectors_read > 0) {
-                //cdrom_log("CD-ROM %i: Batch read %u sectors at LBA %08X\n", dev->id, sectors_read, dev->seek_pos);
-                dev->seek_pos += sectors_read;
-                dev->audio_staging_sectors = sectors_read;
-                dev->audio_staging_index = 0;
-                dev->audio_sector_consumed_pairs = 0;
-            } else {
-                cdrom_log("CD-ROM %i: Batch read at LBA %08X failed\n", dev->id, dev->seek_pos);
-                dev->cd_status = CD_STATUS_STOPPED;
+            if (!cdrom_audio_read_batch(dev)) {
                 ret = false;
                 break;
             }
@@ -355,6 +388,7 @@ bool cdrom_audio_callback(cdrom_t *dev, uint32_t len) {
 #endif // USE_CD_AUDIO_FIFO
 
 uint32_t cdrom_audio_callback_simple(cdrom_t *dev, int16_t *buffer, uint32_t len, bool pad) {
+    cdrom_audio_sync(dev);
     if (dev->cd_status != CD_STATUS_PLAYING) {
         return 0;
     }
@@ -372,40 +406,7 @@ uint32_t cdrom_audio_callback_simple(cdrom_t *dev, int16_t *buffer, uint32_t len
 
         // Read a new batch when the staging buffer is exhausted
         if (dev->audio_staging_index >= dev->audio_staging_sectors) {
-            if (dev->seek_pos >= dev->cd_end) {
-                cdrom_log("CD-ROM %i: Playing completed (seek=%08X end=%08X)\n",
-                          dev->id, dev->seek_pos, dev->cd_end);
-                dev->cd_status = CD_STATUS_PLAYING_COMPLETED;
-                break;
-            }
-
-            uint32_t avail = dev->cd_end - dev->seek_pos;
-            uint32_t batch = (avail < AUDIO_SECTOR_BATCH) ? avail : AUDIO_SECTOR_BATCH;
-            int sectors_read;
-
-            if (dev->audio_muted_soft) {
-                cdrom_log("CD-ROM %i: Muted. Faking batch read of %u sectors with silence.\n", dev->id, batch);
-                memset(dev->audio_sector_buffer, 0, batch * RAW_SECTOR_SIZE);
-                sectors_read = batch;
-            } else {
-                uint64_t t0 = time_us_64();
-                sectors_read = dev->ops->read_audio_sectors(dev, dev->audio_sector_buffer, dev->seek_pos, batch);
-                cd_audio_warn_if_slow(dev->id, batch, time_us_64() - t0);
-            }
-
-            cdrom_log("CD-ROM %i: Audio read request lba=%08X batch=%u result=%d\n",
-                      dev->id, dev->seek_pos, batch, sectors_read);
-
-            if (sectors_read > 0) {
-                cdrom_log("CD-ROM %i: Batch read %u sectors at LBA %08X\n", dev->id, sectors_read, dev->seek_pos);
-                dev->seek_pos += sectors_read;
-                dev->audio_staging_sectors = sectors_read;
-                dev->audio_staging_index = 0;
-                dev->audio_sector_consumed_pairs = 0;
-            } else {
-                cdrom_log("CD-ROM %i: Batch read failed, stopping audio at LBA %08X\n",
-                          dev->id, dev->seek_pos);
-                dev->cd_status = CD_STATUS_STOPPED;
+            if (!cdrom_audio_read_batch(dev)) {
                 break;
             }
         }
@@ -445,28 +446,56 @@ uint32_t cdrom_audio_callback_simple(cdrom_t *dev, int16_t *buffer, uint32_t len
 }
 
 
+void cdrom_read_request(cdrom_t *dev, uint8_t m, uint8_t s, uint8_t f, uint8_t total) {
+    cdrom_fifo_clear(&dev->info_fifo);
+    cdrom_fifo_clear(&dev->data_fifo);   // Data of a read not completed
+    dev->req_m = m;
+    dev->req_s = s;
+    dev->req_f = f;
+    dev->req_total = total;
+    dev->req_id++;
+    if (!total) { dev->req_done = dev->req_id; cdrom_output_status(dev); }
+}
+
+void cdrom_read_cancel(cdrom_t *dev) {
+    dev->req_id++;
+    dev->req_done = dev->req_id;
+    cdrom_fifo_clear(&dev->data_fifo);
+}
+
+// Read one sector of the request in progress (Core 0)
+// The PC can send the next request as soon as it sees the status, and cancel one at any time : a request is
+// identified by req_id, and nothing is written for a request that is no more the current one
 void __inline cdrom_read_data(cdrom_t *dev) {
-    uint32_t pos;    
-    /* uint16_t x; */
-    /* uint8_t m,s,f;     */
-    /*
-    TODO, need to handle  when multiple blocks are requested.
-    */   
-    if(dev->req_total) {
-    /* while(dev->req_total) { */
-        if(cdrom_fifo_level(&dev->data_fifo) >= 2048) return;//need to be empty.        
-        pos = MSFtoLBA(dev->req_m,dev->req_s,dev->req_f) - 150;    
-        pos += dev->req_cur;
-        // Read CD sector directly from fatfs into data fifo - note this assumes
-        // 2048 byte sectors
-        dev->ops->read_sector(dev, CD_READ_DATA, dev->data_fifo.data + dev->data_fifo.tail, pos);
-        dev->data_fifo.tail = (dev->data_fifo.tail + 2048) & 4095;
-        dev->req_cur++;
-        if(dev->req_cur == dev->req_total) {
+    if (dev->req_done == dev->req_id) return;
+    uint32_t l = cdrom_lock();
+    uint32_t id = dev->req_id;
+    if (id == dev->req_done) { cdrom_unlock(l); return; }
+    if (id != dev->req_seen) { dev->req_seen = id; dev->req_cur = 0; }
+    if (cdrom_fifo_level(&dev->data_fifo) >= 2048) { cdrom_unlock(l); return; }   // Need one free sector
+    uint32_t pos = MSFtoLBA(dev->req_m,dev->req_s,dev->req_f) - 150 + dev->req_cur;
+    uint8_t *b = dev->data_fifo.data + dev->data_fifo.tail;
+    cdrom_unlock(l);
+
+    // Read CD sector directly from fatfs into data fifo - note this assumes 2048 byte sectors
+    bool disc = dev->disk_loaded && dev->ops;
+    bool ok = disc && dev->ops->read_sector(dev, CD_READ_DATA, b, pos);
+
+    l = cdrom_lock();
+    if (id == dev->req_id) {
+        if (ok) {
+            __dmb();
+            dev->data_fifo.tail = (dev->data_fifo.tail + 2048) & 4095;
+            dev->req_cur++;
+        } else {
+            cdrom_error(dev, disc ? 5 : 3);   // Read error or not ready : don't send wrong data to the PC
+        }
+        if (!ok || dev->req_cur == dev->req_total) {
+            dev->req_done = id;               // Before the status
             cdrom_output_status(dev);
-            dev->req_total=0;
         }
     }
+    cdrom_unlock(l);
 }
 
 uint8_t cdrom_status(cdrom_t *dev) {
@@ -508,7 +537,7 @@ uint8_t cdrom_audio_playmsf(cdrom_t *dev, int m,int s, int f, int M, int S, int 
     printf("Buf2: %i\n",dev->cd_buflen);
     */
 
-    if (dev->cd_status == CD_STATUS_DATA_ONLY) {
+    if (dev->cd_status == CD_STATUS_DATA_ONLY || !dev->disk_loaded || !dev->ops) {
         return 0;
     }
     
@@ -539,12 +568,7 @@ uint8_t cdrom_audio_playmsf(cdrom_t *dev, int m,int s, int f, int M, int S, int 
 
     dev->seek_pos  = pos;
     dev->cd_end    = pos2;
-    dev->audio_staging_sectors = 0;
-    dev->audio_staging_index = 0;
-    dev->audio_sector_consumed_pairs = 0;
-#if USE_CD_AUDIO_FIFO
-    fifo_reset(&dev->audio_fifo);
-#endif
+    dev->aud_id++;   // cdrom_audio_sync() will empty the buffers
     /* Memory barrier: ensure seek_pos, cd_end, and fifo_reset are all
      * visible to core 1 before cd_status is set to PLAYING.  Without this,
      * the Cortex-M0+ compiler or hardware could reorder the store to
@@ -573,6 +597,8 @@ cdrom_audio_pause_resume(cdrom_t *dev, uint8_t resume)
 
 uint8_t cdrom_get_subq(cdrom_t *dev,uint8_t *b) {    
     subchannel_t subc;
+    memset(b, 0, 11);
+    if (!dev->disk_loaded || !dev->ops) return 0;
     /* seek_pos points to the next sector to be READ, not the one currently
      * audible.  Subtract the number of sectors already buffered in the FIFO
      * so the reported position matches what the listener actually hears.
@@ -581,7 +607,7 @@ uint8_t cdrom_get_subq(cdrom_t *dev,uint8_t *b) {
      * start of the track. */
 #if USE_CD_AUDIO_FIFO
     {
-        uint32_t buffered_sectors = fifo_level(&dev->audio_fifo) / STEREO_SAMPLES_PER_SECTOR;
+        uint32_t buffered_sectors = (dev->aud_seen == dev->aud_id) ? fifo_level(&dev->audio_fifo) / STEREO_SAMPLES_PER_SECTOR : 0;
         uint32_t report_pos = (buffered_sectors < dev->seek_pos) ?
                               (dev->seek_pos - buffered_sectors) : 0;
         dev->ops->get_subchannel(dev, report_pos, &subc);
@@ -604,6 +630,8 @@ uint8_t cdrom_get_subq(cdrom_t *dev,uint8_t *b) {
 
 uint8_t cdrom_read_toc(cdrom_t *dev, unsigned char *b, uint8_t track) {
     track_info_t ti;
+    memset(b, 0, 8);
+    if (!dev->disk_loaded || !dev->ops) return 0;
     int first_track;
     int last_track;
     dev->ops->get_tracks(dev, &first_track, &last_track);
@@ -626,6 +654,8 @@ uint8_t cdrom_read_toc(cdrom_t *dev, unsigned char *b, uint8_t track) {
 }    
 uint8_t cdrom_disc_info(cdrom_t *dev, unsigned char *b) {
     track_info_t ti;
+    memset(b, 0, 6);
+    if (!dev->disk_loaded || !dev->ops) return 0;
     int first_track;
     int last_track;
     dev->ops->get_tracks(dev, &first_track, &last_track);        
@@ -642,6 +672,8 @@ uint8_t cdrom_disc_info(cdrom_t *dev, unsigned char *b) {
 
 uint8_t cdrom_disc_capacity(cdrom_t *dev, unsigned char *b) {
     track_info_t ti;
+    memset(b, 0, 6);
+    if (!dev->disk_loaded || !dev->ops) return 0;
     int first_track;
     int last_track;
     dev->ops->get_tracks(dev, &first_track, &last_track);        

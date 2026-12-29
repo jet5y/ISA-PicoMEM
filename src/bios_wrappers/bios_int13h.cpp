@@ -15,6 +15,8 @@ extern "C" int  sd_stream_end(void);
 extern volatile uint8_t PM_Status;
 extern uint8_t PM_Int13h_LEDCount;
 extern uint32_t PM_DiskLED_LastUs;
+uint32_t PM_Int13h_Nb=0, PM_Int13h_MaxUs=0;   // For the problem report of the web page
+uint64_t PM_Int13h_TotalUs=0;
 /*
 // INT 13h disk services receive the BIOS register image through PM_DP_RAM.
 // PM_EnableSD() may temporarily disable PSRAM while the image is accessed.
@@ -25,6 +27,7 @@ extern uint32_t PM_DiskLED_LastUs;
 void bios_int13h_execute()
 {
   BV_PCCMD_SOURCE = 1;
+  const uint32_t start_us = time_us_32();
 /*     if (BV_PCCMD_SOURCE!=0)  // If the PC Command is running
         {
           // PM_ERROR("[DSK] Int13h: PC Command already running ! (%d)\n",BV_PCCMD_SOURCE);
@@ -71,6 +74,10 @@ void bios_int13h_execute()
   }  
 
   PM_PICO_EnablePSRAM();
+  const uint32_t t_us = time_us_32() - start_us;
+  PM_Int13h_Nb++;
+  PM_Int13h_TotalUs += t_us;
+  if (t_us > PM_Int13h_MaxUs) PM_Int13h_MaxUs = t_us;
   PC_End();
   BV_PCCMD_SOURCE = 0;
 

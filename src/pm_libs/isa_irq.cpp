@@ -93,6 +93,7 @@ void isa_irq_init()
  gpio_put(PIN_PM_IRQ,1); // There is an inverter, 0 is Up
  critical_section_exit(&pm_irq_crit); 
 #endif
+ for (int i=0;i<IRQ_R_TOTAL;i++) SVAR_IRQ->IRR_list[i]=0;   // Nothing left from before a PC reset (Mouse...)
  SVAR_IRQ->ISR=0;             // Clear the ISR register
  SVAR_IRQ->PM_IRR=0;          // Clear the PM IRQ Request
  SVAR_IRQ->PM_ISR=0;          // Clear the PM IRQ In Service

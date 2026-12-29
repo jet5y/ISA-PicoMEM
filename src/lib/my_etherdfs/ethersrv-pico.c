@@ -65,7 +65,9 @@ extern volatile uint8_t PM_DP_RAM[16*1024];   // "Dual Port" RAM extern declarat
 #include "pm_defines.h"
 #include "ff.h"
 
-static const char sd_rootdir[]="0:";
+#include "dfs_guard.h"
+static const char sd_rootdir[]=DFS_SD_ROOT;   // Not all the card : See dfs_guard.h
+void dfs_make_root(void);
 static const char usb_rootdir[]="1:";
 
 /* DOS to FatFS open mode convert
@@ -192,21 +194,25 @@ static int isroot(char *root, char *dir) {
 /* explode a full X:\DIR\FILE????.??? search path into directory and mask */
 static void explodepath(char *dir, char *file, char *source, int sourcelen) {
   int i, lastbackslash;
+  dir[0] = file[0] = 0;
+  if (sourcelen < 0) return;
   /* if drive present, skip it */
-  if (source[1] == ':') {
+  if (sourcelen >= 2 && source[1] == ':') {
     source += 2;
     sourcelen -= 2;
   }
   /* find last slash or backslash and copy source into dir up to this last backslash */
-  lastbackslash = 0;
+  lastbackslash = -1;  /* a path without any is only a name */
   for (i = 0; i < sourcelen; i++) {
     if ((source[i] == '\\') || (source[i] == '/')) lastbackslash = i;
   }
   memcpy(dir, source, lastbackslash + 1);
   dir[lastbackslash + 1] = 0;
-  /* copy file/mask into file */
-  memcpy(file, source+lastbackslash+1, sourcelen - (lastbackslash + 1));
-  file[sourcelen - (lastbackslash + 1)] = 0;
+  /* copy file/mask into file : 15 characters maximum, 8.3 needs 12 */
+  sourcelen -= lastbackslash + 1;
+  if (sourcelen > 15) sourcelen = 15;
+  memcpy(file, source+lastbackslash+1, sourcelen);
+  file[sourcelen] = 0;
 }
 
 
@@ -288,6 +294,10 @@ static int process(unsigned char *reqbuff) {
           PM_ERROR("unknown drive: %c: (%02Xh)\n", 'A' + reqdrv, reqdrv);
           return(-3);
          }
+  // DOS asks these before it uses a drive or a folder
+  if (root == sd_rootdir && (query == AL_DISKSPACE || query == AL_CHDIR || query == AL_FINDFIRST || query == AL_CREATE)) dfs_make_root();
+  // Only the data and the two names of a rename can be long, a DOS path is never more than 128
+  if (query != AL_WRITEFIL && reqbufflen > (query == AL_RENAME ? 300 : 150)) { *ax = 3; return(60); }
   // assume success (hence AX == 0 most of the time)
   *ax = 0;
   // let's look at the exact query
@@ -480,8 +490,7 @@ static int process(unsigned char *reqbuff) {
     fid = wreqbuff[0];
 
     PM_INFO("CLOSE FILE\n");
-    closefile(fid);
-    *ax = 0;
+    *ax = -closefile(fid);
   } else if ((query == AL_SETATTR) && (reqbufflen > 1)) { // AL_SETATTR (0x0E)
     char fullpathname[DIR_MAX];
     int offset;

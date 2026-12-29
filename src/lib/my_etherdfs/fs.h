@@ -145,7 +145,7 @@ int changedir(char *d);
 
 int openfile(struct fileprops *f, char *filepath, unsigned char f_mode);
 
-void closefile(unsigned char fid);
+int closefile(unsigned char fid);
 
 /* reads len bytes from file fname starting offset, writes to buff. returns
  * amount of bytes read or a negative value on error. */

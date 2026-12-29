@@ -36,6 +36,7 @@ If not, see <https://www.gnu.org/licenses/>.
 extern "C" void MKE_WRITE(uint16_t address, uint8_t value);
 extern "C" uint8_t MKE_READ(uint16_t address);
 extern "C" void mke_init();
+extern "C" void mke_restart();
 
 #define CDROM_NUM 1
 #include "cdrom/cdrom.h"
@@ -76,6 +77,7 @@ uint8_t dev_cdr_install(uint16_t baseport)
    dev_cdrom_mke.active=true;
    PM_INFO("[CDR] dev_cdr_install: Success\n");
  } else {
+  mke_restart();
   PM_INFO("[CDR] dev_cdr_install: Already active, port %x\n", dev_cdrom_mke.baseport); }
   return 0;
 }
@@ -94,13 +96,18 @@ void dev_cdr_remove()
 // Return true if CMS is installed
 bool dev_cdr_installed()
 {
-  return (GetPortType(dev_cdrom_mke.baseport)==DEV_CDR);
+  return dev_cdrom_mke.active && (GetPortType(dev_cdrom_mke.baseport)==DEV_CDR);
 }
 
 // Started in the Main Command Wait Loop
 void dev_cdr_update()
 { // Perform file open, read ...
-  if (dev_cdrom_mke.active) cdrom_tasks(&cdrom);
+  if (!dev_cdrom_mke.active) return;
+  cdrom_tasks(&cdrom);
+#if USE_CD_AUDIO
+  // The mixing flags are changed by the two cores : if a play was lost, the position does not move and the PC can wait for ever
+  if (cdrom.cd_status == CD_STATUS_PLAYING && !(dev_audiomix.dev_active & AD_CD)) { dev_cdrom_mke.delay = 0; dev_cdr_enable_mix(true); }
+#endif
 }
 
 // Mount (or eject) the image named in PM_Config->CDR. The config stores the

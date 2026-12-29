@@ -131,5 +131,9 @@ __force_inline int8_t *isa_dma_buffer_get_ptr(uint16_t size)
 }
 
 void isa_dmacpy_ack();
+// Write one byte in the PC memory, where the DMA channel points (PicoMEM 2 only)
+bool isa_dma_byte_to_pc(uint8_t channel,uint8_t value);
+bool isa_dma_byte_done();
+void isa_dma_byte_cancel();
 // Transfer DATA from the current DMA Channel to the DMA buffer
 void isa_dma_transfer(uint8_t channel);

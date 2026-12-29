@@ -1060,6 +1060,7 @@ void PM_ExecCMD()
      PM_INFO(">CMD_DEV_PreInit\n");
      // Add code to initialize devices at the first init phase
      pm_setcfg_boot();     // Settings changed from the web page, before the BIOS uses them
+     dfs_close_all();      // Files of the DOS drive (PMDFS) left open by the restart
 
 #if USE_RTC
      PM_RTC_OnOff(PM_Config->UseRTC);
@@ -1323,7 +1324,12 @@ void PM_ExecCMD()
 #endif
 
 #if USE_CDROM
-       dev_cdr_install(PM_Config->MKE_Port);
+       if (dev_cdrom_mke.active && dev_cdrom_mke.baseport != PM_Config->MKE_Port) dev_cdr_remove();   // Port changed since the last start
+       if (PM_Config->MKE_Port) {
+          dev_cdr_install(PM_Config->MKE_Port);
+          if (PM_EnableSD()) f_mkdir("0:/CDROM");      // Folder of the images, does nothing if it exists
+          PM_PICO_EnablePSRAM();
+       }
        dev_cdr_mount_from_config();   // mount the configured image (async in dev_cdr_update)
 #endif
       PM_INFO("[SYS] BV_IRQ : %d, BV_HWIRQ %X >",BV_IRQ,BV_HWIRQ);
@@ -3591,6 +3597,12 @@ if (USB_Host_Enabled)
   C0_STAGE(4);  // CD-ROM update stage
   dev_cdr_update();
 #endif // USE_CDROM
+
+  // The disk LED is On between 2 counts of Int13h calls : don't leave it On after the last one
+  if (PM_Int13h_LEDCount != 0 && (uint32_t)(time_us_32() - PM_DiskLED_LastUs) > 300000u) {
+     pm_led(0);
+     PM_Int13h_LEDCount = 0;
+  }
 
 #if USE_SBDSP
   C0_STAGE(5);  // SBDSP update stage

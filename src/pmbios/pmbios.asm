@@ -1561,6 +1561,10 @@ IRQ_DO_DMACOPY:
 		MOV byte CS:[PM_IRR],0		    ; If another IRR was sent in between, acknowledge again
 		OR byte CS:[DEV_ISR],ISR_MASK_DMACOPY  ; Set the DMA Copy command ISR
 		MOV byte CS:[IRQ_R_DMACOPY],0 	 	   ; Set IRR to 0	
+		TEST byte CS:[IRQ_VAR+14],80h
+		JZ DMACOPY_Block
+		JMP IRQ_DO_DMABYTE
+DMACOPY_Block:
 ; Copy the Data, as requested by the Pico virtual DMA code
 
         PUSH DS
@@ -1647,6 +1651,80 @@ COPY_END:
 		
 		JMP   IRQ_Start_Requested_IRQ     ; Now move to the other Interrupt request in the list, if another IRQ request arrived in between 
 
+; Write one byte in the PC memory as a card does with a DMA write, on the channel 1 (Answer of the SB command E2)
+; IRQ_VAR : The byte. IRQ_VAR+15 : Result, 1 if written
+; Refused if there are more than 16 bytes to transfer (Sound buffer, or 0FFFFh: finished), or not in the DOS memory
+; AX and BX are already saved, the interrupts are disabled
+IRQ_DO_DMABYTE:
+		PUSH ES
+		PUSH DI
+		PUSH CX
+		PUSH DX
+
+		OUT 0Ch,AL		; Clear DMA flipflop
+		JMP $+2
+		IN AL,02h		; Current address
+		MOV CL,AL
+		JMP $+2
+		IN AL,02h
+		MOV CH,AL
+		JMP $+2
+		IN AL,03h		; Current count
+		MOV DL,AL
+		JMP $+2
+		IN AL,03h
+		MOV DH,AL
+		CMP DX,0Fh
+		JA DMABYTE_End
+		IN AL,83h		; Page
+		CMP AL,0Ah
+		JAE DMABYTE_End
+		OR AL,AL
+		JNZ DMABYTE_AddrOk
+		CMP CX,500h		; Never the interrupt vectors
+		JB DMABYTE_End
+DMABYTE_AddrOk:
+		MOV DI,CX
+		MOV AH,AL
+		XOR AL,AL
+		MOV CL,4
+		SHL AX,CL		; Page to Segment
+		MOV ES,AX
+		MOV AL,CS:[IRQ_VAR]
+		MOV ES:[DI],AL
+
+		INC DI			; Next address and count
+		MOV AX,DI
+		OUT 0Ch,AL
+		JMP $+2
+		OUT 02h,AL
+		JMP $+2
+		MOV AL,AH
+		OUT 02h,AL
+		DEC DX
+		MOV AL,DL
+		JMP $+2
+		OUT 03h,AL
+		JMP $+2
+		MOV AL,DH
+		OUT 03h,AL
+		INC DX
+		JNZ DMABYTE_More
+		MOV AL,5		; Complete : The controller stops the channel
+		OUT 0Ah,AL
+DMABYTE_More:
+		MOV byte CS:[IRQ_VAR+15],1
+DMABYTE_End:
+		MOV DX,2A0h
+		MOV AL,2
+		OUT DX,AL		; Command 2 : Tell the pico that the request is finished.
+		POP DX
+		POP CX
+		POP DI
+		POP ES
+		XOR byte CS:[DEV_ISR],ISR_MASK_DMACOPY
+		JMP IRQ_Start_Requested_IRQ
+
 IRQCMD_StartPCCMD:				; Ask the Pico to "Take the controle"
 		MOV byte CS:[PM_IRR],0		    ; If another IRR was sent in between, acknowledge again
 		OR byte CS:[DEV_ISR],ISR_MASK_PCCMD  ; Set the PC command ISR
@@ -1716,8 +1794,15 @@ IRQ_DO_MOUSE:
 		CBW
 		MOV CX,AX		; Delta Y in CX
 
+		PUSH ES
+		XOR AX,AX
+		MOV ES,AX
+		CMP word ES:[33h*4+2],AX	; No mouse driver (Vector cleared at boot) : Don't jump to 0:0
+		POP ES
+		JE IRQ_MOUSE_NoDriver
 		MOV AX,0060h	; PicoMEM custom IRQ : Update Mouse
 		INT 33h			; call Mouse IRQ		> Crash during DOS Boot
+IRQ_MOUSE_NoDriver:
 
 %if IRQ_DEBUGPORT=1
 ; DEBUG Out Port

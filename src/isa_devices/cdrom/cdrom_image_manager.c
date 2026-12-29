@@ -324,7 +324,9 @@ void cdman_set_autoadvance(bool setting) {
 
 
 void cdman_reload_image(cdrom_t *dev) {
-    cdman_load_image_index(dev, autoadvance ? (last_loaded_index + 1) : last_loaded_index);
+    // Called by the bus core for a PC command : the SD is read later, by cdrom_tasks()
+    dev->image_data = autoadvance ? (last_loaded_index + 1) : last_loaded_index;
+    dev->image_command = CD_COMMAND_IMAGE_LOAD_INDEX;
 }
 
 

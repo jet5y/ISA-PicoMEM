@@ -457,6 +457,39 @@ static __force_inline void sbdsp_output(uint8_t value) {
     sbdsp.dav_pc=1;
 }
 
+// Command E2 : The answer is not read from the DSP, the card writes it in the PC memory by DMA.
+// The CT-VOICE driver decodes the address of its own "play" function with it : Without the answer, the first
+// sound jumps anywhere (Monkey Island CD, "monkey s" : Stops at the door of the SCUMM Bar).
+// The DSP is busy until the byte is written.
+#define SB_E2_TIMEOUT_US 50000
+static volatile bool     e2_busy=false;
+static volatile uint32_t e2_start_us=0;
+#if BOARD_PM20
+static bool    e2_sent=false;
+static uint8_t e2_value;
+
+static uint32_t DSP_E2_EventHandler(Bitu val) {
+    if (!e2_busy) return 0;
+    const bool late=(time_us_32()-e2_start_us)>SB_E2_TIMEOUT_US;
+    if (!e2_sent) {
+        if (IRQ_raise_inprogress && !late) return 20;   // This timer has stopped the main loop in the IRQ code
+        if (!late && isa_dma_byte_to_pc(sbdsp.dma8,e2_value)) { e2_sent=true; return 20; }
+        sbdsp_output(e2_value);                         // Not possible
+    } else {
+        if (isa_dma.vdma_wait_irq) {
+            if (!late) return 20;
+            isa_dma_byte_cancel();                      // The PC does not take the interrupts
+            sbdsp_output(e2_value);
+        } else if (!isa_dma_byte_done()) sbdsp_output(e2_value);   // No DMA prepared
+    }
+    e2_busy=false;
+    return 0;
+}
+static PIC_TimerEvent DSP_E2_Event = {
+    .handler = DSP_E2_EventHandler,
+};
+#endif
+
 void sbdsp_process(void) {
     if(sbdsp.reset_state) return;
     sbdsp.dsp_busy=1;
@@ -710,12 +743,21 @@ void sbdsp_process(void) {
                     sbdsp.current_command = 0;
                     sbdsp.ident_e2[0] += sbdsp.inbox ^ sbdsp.ident_e2[1];
                     sbdsp.ident_e2[1] = (sbdsp.ident_e2[1] >> 2) | (sbdsp.ident_e2[1] << 6);
-                    // ideally it should output this byte via DMA, but we don't support DMA IORs yet
-                    // so stuff to outbox for now
-                    sbdsp_output(sbdsp.ident_e2[0]);
+#if BOARD_PM20
+                    if (!e2_busy) {
+                        e2_value=sbdsp.ident_e2[0];
+                        e2_sent=false;
+                        e2_start_us=time_us_32();
+                        e2_busy=true;
+                        PIC_AddEvent(&DSP_E2_Event, 50, 0);
+                    }
+#else
+                    sbdsp_output(sbdsp.ident_e2[0]);    // No DMA to the PC : In the outbox
+#endif
                 }
                 sbdsp.current_command_index++;
             }
+            break;
         case DSP_ENABLE_SPEAKER:
             //PM_INFO("ENABLE SPEAKER\n");
             sbdsp.speaker_on = true;
@@ -838,6 +880,8 @@ static uint32_t DSP_Reset_EventHandler(Bitu val) {
     sbdsp.adpcm_reference = 0x80;
     sbdsp.adpcm_scale = 0;
     sbdsp.speaker_on = false;
+    sbdsp.ident_e2[0] = 0xAA;    // The answers of E2 start again after a reset
+    sbdsp.ident_e2[1] = 0x96;
 //    sbdsp.dma_done = false;
     sbdsp.dac_resume_pending = false;
     sbdsp.mode=MODE_NONE;
@@ -969,7 +1013,8 @@ uint8_t sbdsp_read(uint8_t address)
 #else
         bool tgl = false;
 #endif
-        return ((sbdsp.dav_dsp | sbdsp.dsp_busy | sbdsp.dac_resume_pending | tgl) ? 0x80 : 0x00) | DSP_UNUSED_STATUS_BITS_PULLED_HIGH;
+        if (e2_busy && (time_us_32()-e2_start_us)>2*SB_E2_TIMEOUT_US) e2_busy=false;   // Never for ever
+        return ((sbdsp.dav_dsp | sbdsp.dsp_busy | sbdsp.dac_resume_pending | e2_busy | tgl) ? 0x80 : 0x00) | DSP_UNUSED_STATUS_BITS_PULLED_HIGH;
       }
       default:
 //            PM_INFO("SB READ: %x\n\r",address);

@@ -375,28 +375,62 @@ void pm_disk_update_fdd_nb()
 // Create the cluster link map of a disk image. Without it, each move backward in the image reads the
 // FAT from the start of the file (More than 100ms with a big image)
 #define CLMT_MAX_SIZE 8192             // Entries (4 bytes) : 4095 fragments
+#define CLMT_RESERVE  12288            // RAM to keep for the others. The CD image is already loaded here, and
+                                       // a CD with 25 files leaves 38 KB : More than that, and the disk has no table
 static DWORD *hdd_clmt_big[4];         // Table for the images with too many fragments
+static uint32_t hdd_clmt_size[4];      // Its size (Entries)
+static uint32_t hdd_clmt_need[4];      // For the problem report
+
+static uint32_t ram_total() { extern char __StackLimit, __bss_end__; return (uint32_t)(&__StackLimit-&__bss_end__); }
+
+// True if there is enough RAM for size bytes, with some left. malloc does stop the Pico if there is not enough
+extern "C" bool pm_ram_available(uint32_t size)
+{
+  struct mallinfo mi=mallinfo();
+  return ram_total()-mi.uordblks>size+8192;
+}
+
+// One line for each hard disk image, for the problem report of the web page
+int pm_disk_report(char *b, int size)
+{
+  int n=0;
+  for (int i=0;i<4 && n<size;i++)
+    if (imageDiskList[i+2]!=NULL)
+      n+=snprintf(b+n,size-n,"Hard disk %d: %lu pieces, map %s\n",i+1,(unsigned long)(hdd_clmt_need[i]>2 ? (hdd_clmt_need[i]-2)/2 : 0),
+                  HDDfile[i].cltbl ? "ok" : "MISSING (SLOW)");
+  struct mallinfo mi=mallinfo();
+  if (n<size) n+=snprintf(b+n,size-n,"Memory: %lu total, %lu reserved, %lu used\n",(unsigned long)ram_total(),(unsigned long)mi.arena,(unsigned long)mi.uordblks);
+  return n<size ? n : size-1;
+}
 
 static void hdd_fast_seek(uint8_t n, Bit32u *small_table)
 {
-  extern char __StackLimit, __bss_end__;
   FIL *f=&HDDfile[n];
 
-  if (hdd_clmt_big[n]) { free(hdd_clmt_big[n]); hdd_clmt_big[n]=NULL; }
   f->cltbl=(DWORD *)small_table;
   f->cltbl[0]=IMG_CLMT_SIZE;
   FRESULT fr=f_lseek(f, CREATE_LINKMAP);
   uint32_t need=f->cltbl[0];           // Size needed, returned by FatFs
+  hdd_clmt_need[n]=need;
+  // The table is kept when the PC restarts : The RAM can be used by the CD image after the first start
+  if (hdd_clmt_big[n] && (fr==FR_OK || need>hdd_clmt_size[n])) { free(hdd_clmt_big[n]); hdd_clmt_big[n]=NULL; }
   if (fr==FR_NOT_ENOUGH_CORE && need<=CLMT_MAX_SIZE)
    {
-    // malloc does stop the Pico if there is not enough RAM
-    struct mallinfo mi=mallinfo();
-    uint32_t avail=(uint32_t)(&__StackLimit-&__bss_end__)-mi.arena;
-    if (avail>need*4+32768) hdd_clmt_big[n]=(DWORD *)malloc(need*4);
+    if (!hdd_clmt_big[n])
+     {
+      // malloc does stop the Pico if there is not enough RAM
+      // arena : Taken from the RAM, never given back. uordblks : Really used. The blocks freed in the arena are free
+      struct mallinfo mi=mallinfo();
+      if (ram_total()-mi.uordblks>need*4+CLMT_RESERVE && ram_total()-mi.arena>need*4+8192)
+       {
+        hdd_clmt_big[n]=(DWORD *)malloc(need*4);
+        hdd_clmt_size[n]=need;
+       }
+     }
     if (hdd_clmt_big[n])
      {
       f->cltbl=hdd_clmt_big[n];
-      f->cltbl[0]=need;
+      f->cltbl[0]=hdd_clmt_size[n];
       fr=f_lseek(f, CREATE_LINKMAP);
      }
    }
