@@ -150,6 +150,7 @@ typedef struct {
 #endif
 #if !FF_FS_READONLY
 	DWORD	last_clst;		/* Last allocated cluster */
+	DWORD	back_clst;		/* PicoMEM: last allocated cluster before the reuse of a cluster hole (0:None) */
 	DWORD	free_clst;		/* Number of free clusters */
 #endif
 #if FF_FS_RPATH

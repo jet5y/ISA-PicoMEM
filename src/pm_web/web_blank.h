@@ -6,12 +6,12 @@
 extern "C" {
 #endif
 #define WEB_BLANK_MIN 17u               // MB. Smaller : FAT12 for DOS
-#define WEB_BLANK_MAX 504u              // 1024 cylinders, the limit of the BIOS and of DOS
+#define WEB_BLANK_MAX 2047u             // Limit of FAT16 and of DOS
 typedef struct {
-    uint32_t total;                     // Sectors of the image, whole cylinders (16 heads, 63 sectors)
+    uint32_t total;                     // Sectors of the image, whole cylinders (63 sectors)
     uint32_t meta;                      // Sectors to write at the start, the others are free space
     uint32_t serial;
-    uint16_t cyls, spf;
+    uint16_t cyls, heads, spf;
     uint8_t  spc;
 } web_blank_t;
 void web_blank_init(web_blank_t *b, uint32_t mb, uint32_t serial);

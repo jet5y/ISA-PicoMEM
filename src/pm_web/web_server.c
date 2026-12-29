@@ -100,7 +100,7 @@ static bool locked;
 #define SEC_HEADERS \
     "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n" \
     "Referrer-Policy: no-referrer\r\n" \
-    "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'\r\n" \
+    "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' https://api.github.com/repos/jet5y/ISA-PicoMEM/releases/latest\r\n" \
     "Connection: close\r\n"
 
 #define HTTP_PAGE "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" SEC_HEADERS "\r\n"
@@ -208,13 +208,20 @@ static void build_path(web_conn_t *c, web_out_t *o)
     }
 }
 
+// In several parts (tail_pos), each one far smaller than the buffer : with a cut part, the page does not work at all
+_Static_assert(sizeof page_result + sizeof page_name + sizeof page_sound + sizeof page_setup < WEB_OUT_SIZE - 800, "First part of the page too big");
+_Static_assert(sizeof page_drives < WEB_OUT_SIZE - 100, "page_drives too big");
+
 static void build_head(web_conn_t *c)
 {
+    enum { P_SETTINGS = 0, P_DRIVES, P_CD = P_DRIVES + 4, P_FORMS, P_PATH };
     static char s[200];                      // Not on the stack : 2KB only
     web_out_t o;
     web_out_init(&o, c->out, sizeof c->out);
-    if (c->tail_pos) { build_path(c, &o); set_out(c, &o); return; }
-    c->tail_pos = 1;
+    const uint16_t part = c->tail_pos++;
+    if (part == P_PATH) { build_path(c, &o); set_out(c, &o); return; }
+    if (part == P_FORMS) { web_out_str(&o, page_drives); set_out(c, &o); return; }
+    if (part == P_SETTINGS) {
     web_out_html(&o, pm_update_result());
     web_out_str(&o, page_result);
     web_out_str(&o, PM_FW_NAME);
@@ -232,7 +239,9 @@ static void build_head(web_conn_t *c)
     pm_setcfg_map(s, sizeof s);
     web_out_str(&o, s);
     web_out_str(&o, page_setup);
-    for (uint8_t i = 0; i < 4; i++) {        // A: B: C: D:
+    }
+    if (part >= P_DRIVES && part < P_CD) {   // A: B: C: D:
+        const uint8_t i = (uint8_t)(part - P_DRIVES);
         static char disk[128];
         const uint8_t d = i & 1;
         bool used = true;
@@ -259,13 +268,12 @@ static void build_head(web_conn_t *c)
         if (used && i != 2) web_out_str(&o, i == 0 ? "<button class=e value=a>Eject</button>" : i == 1 ? "<button class=e value=b>Eject</button>" : "<button class=e value=e>Remove</button>");
         web_out_str(&o, "</div>");
     }
-    if (web_cd_name(s, sizeof s)) {
+    if (part == P_CD && web_cd_name(s, sizeof s)) {
         web_out_str(&o, "<div id=cd><b>CD drive:</b><span>");
         web_out_html(&o, s);
         web_out_str(&o, strcmp(s, "no disc") ? "</span><button class=e value=o>Eject</button></div>" : "</span></div>");
     }
-    web_out_str(&o, page_drives);
-    set_out(c, &o);
+    set_out(c, &o);                          // Can be empty : no CD drive
 }
 
 static void num_text(char *t, unsigned long long v)   // The small printf may not support 64 bits
@@ -622,7 +630,7 @@ static void start_make(web_conn_t *c, const char *part)
     static FILINFO fi;                       // Too big for the stack
     char *end;
     unsigned long mb = strtoul(part, &end, 10);
-    if (*part < '0' || *part > '9' || *end || mb < WEB_BLANK_MIN || mb > WEB_BLANK_MAX) { reply_error(c, "400 Bad Request", "", "The size must be from 17 to 504 MB"); return; }
+    if (*part < '0' || *part > '9' || *end || mb < WEB_BLANK_MIN || mb > WEB_BLANK_MAX) { reply_error(c, "400 Bad Request", "", "The size must be from 17 to 2047 MB"); return; }
     if (!web_hdd_new_ok(c->path)) { reply_error(c, "400 Bad Request", "", "This name can't be used: 13 characters maximum before .IMG"); return; }
     if (up_owner) { reply_error(c, "503 Service Unavailable", "", "Another file is being added, try again later"); return; }
     FRESULT fr = FR_NOT_READY;

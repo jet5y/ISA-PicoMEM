@@ -24,19 +24,25 @@ li.now{font-weight:700}li.done::after{content:" - done"}code{font-size:1.05em}
 .map{display:grid;grid-template-columns:3.8rem repeat(16,1fr);gap:2px;margin:.6rem 0;font-size:.8rem;text-align:center}.map b{font-weight:400;text-align:right;padding-right:.4rem;color:var(--soft)}.map i,.key i{font-style:normal;color:#fff;border-radius:2px;padding:.3rem 0;border:1px solid transparent}.key{display:flex;flex-wrap:wrap;gap:.3rem 1rem;font-size:.9rem}.key i{display:inline-block;width:1.6rem;text-align:center;padding:0;margin-right:.3rem}
 .m0{border:1px dashed var(--soft)!important;color:var(--soft)!important}.m99{border:1px solid var(--soft)!important;color:var(--soft)!important}.m1{background:#1f7a3d}.m8,.m2{background:#8a3b12}.m16{background:#8a6100}.m17{background:#0b5cad}.m32{background:#5a6875}.m33{background:#7a3fa0}.m34{background:#30363d}
 #lt button{text-align:left}
+#pr{list-style:none;padding:0;margin:0 0 1rem}#pr li{padding:.8rem 0;border-bottom:1px solid var(--line)}#pr p{margin:.2rem 0 .6rem}#pr button+button{margin-left:1.5rem}
 .pl{margin:0;padding:.8rem 0 1.2rem;border-bottom:1px solid var(--line)}.pl ul{list-style:none;margin:.6rem 0 1rem;padding:0;max-height:19rem;overflow:auto}.pl li button{display:block;width:100%;text-align:left;margin:0 0 .5rem}.pl p{margin:.6rem 0}#drives .two button{margin-left:1.2rem}
 </style><h1>PicoMEM</h1><nav id=tabs><a href="#tab-files">File Manager</a><a href="#tab-settings">Settings</a><a href="#tab-firmware">Firmware Updater</a></nav>
 <div id=ms><div id=m role=status class=box hidden></div><progress id=p max=100 hidden></progress></div>
 <section id=firmware hidden><h2>Firmware Updater</h2><p id=v data-r="{RESULT}">Installed firmware: <span>{NAME}</span></p>
+<p><button id=vc>Check for a newer version</button><p id=vm class=note role=status>This browser asks GitHub. The PicoMEM does not use the Internet for this.</p>
 <div id=f1><div class="box warn">READ THIS BEFORE YOU START<ul><li>EXIT ALL PROGRAMS on the PC and go to the DOS prompt.
-<li>DO NOT TURN OFF OR RESET THE PC during the update.<li>If the power is lost while the firmware is replaced, the card will not start. You would have to open the PC and program the card with the USB cable.</ul></div>
+<li>DO NOT TURN OFF OR RESET THE PC during the update.<li>THE KEYBOARD WILL STOP WORKING and the PC may freeze during the update. This is normal: LEAVE THE PC ALONE until this page says UPDATE FINISHED.<li>If the power is lost while the firmware is replaced, the card will not start. You would have to open the PC and program the card with the USB cable.</ul></div>
 <p><button id=fc>Choose the firmware file (.uf2)</button> <span id=fn>No file chosen</span><input type=file id=ff accept=.uf2 hidden>
 <p><label><input type=checkbox id=fk> The PC is at the DOS prompt and no program is running</label>
 <p><button id=fi class=go disabled>Install the firmware</button></div>
 <div id=f2 hidden><div id=fw class="box bad" role=alert></div><progress id=fp max=100></progress><p id=ft></p>
 <ol id=fl><li>Send the file to the card<li>Check the file<li>Install it<li>Turn the PC off and on</ol></div>
 <h2>Problem Report</h2><p>If a game or the PC stops responding, open this BEFORE you restart the PC. It shows what the PC was waiting for.<p><a href="/?q=1" target=_blank>Open the problem report</a></section>
-<section id=settings hidden><div class=card><h2>Sound</h2><p>Used now, and each time the PC starts.</p>
+<section id=settings hidden><div class=card><h2>Profiles</h2><p>Save the settings of this page and the CD in the drive under a name, for example Doom, and go back to them with one click. Floppies and hard disks are not included.</p>
+<ul id=pr><li>Reading the profiles</ul><p class="box warn">EXIT ALL PROGRAMS on the PC before you change the profile.</p>
+<form id=pf><p><label>Name: <input id=pn size=20 maxlength=20></label><p><button class=go>Save the settings as a profile</button></form>
+<p class=note>If you changed something below, click its Save button first.</div>
+<div class=card><h2>Sound</h2><p>Used now, and each time the PC starts.</p>
 <div id=s data-v="{SOUND}"></div></div><div id=sc data-c="{SETUP}"></div>
 <div class=card><h2>Memory</h2><div id=mm></div></div>
 <div class=card><h2>Network card</h2><p>The NE2000 card that DOS sees. It uses the Wifi of the PicoMEM.</p><div id=mn></div></div>
@@ -99,13 +105,15 @@ function listing(p,ok){var x=new XMLHttpRequest();x.open('GET','/?d='+encodeURIC
 var l=x.status!=200?[]:[].map.call(new DOMParser().parseFromString(x.responseText,'text/html').querySelectorAll('#t tr'),function(w){var c=w.cells[0].firstChild;return {n:c.textContent.replace('/',''),d:w.dataset.d=='1',u:!!w.dataset.u,ok:c.nodeType==1}}).filter(function(f){return f.ok});
 l.sort(function(a,b){return b.d-a.d||a.n.localeCompare(b.n,undefined,{numeric:true})});ok(l)};x.send()}
 function insert(k,p,w){lock(true);post(k,p,'','',function(e){if(e){lock(false);return say('NOT CHANGED: '+e)}later(p.slice(p.lastIndexOf('/')+1)+' is in '+w+'.','ok')})}
-function chooser(w,k,root,re,what,name,b){var h=document.createElement('section'),at=root;if(pl){var same=pl.b==b;pl.h.remove();pl.b.textContent=pl.t;pl=null;if(same)return}
+function usedisk(i,p,n){var D=i?'D:':'C:';lock(true);post(i?'e':'c',p,'','',function(e){if(e){lock(false);say('NOT CHANGED: '+e)}else later(D+' is '+n+' AFTER THE NEXT RESTART. EXIT ALL PROGRAMS on the PC, then restart it. Until then, the PC still uses the old disk. If the PC does not start from it, choose another image here or in the PicoMEM setup menu.','ok')})}
+function twice(b,D,f){if(b.ok)return f();b.ok=1;b.className='bad';b.textContent='CHANGE '+D+'? Click again'}
+function chooser(w,k,root,re,what,name,b){var hd=k=='c'||k=='e';var h=document.createElement('section'),at=root;if(pl){var same=pl.b==b;pl.h.remove();pl.b.textContent=pl.t;pl=null;if(same)return}
 h.className='pl';h.style.cssText='background:none;border-width:0 0 1px;border-radius:0';pl={h:h,b:b,t:b.textContent};b.textContent='Close';w.after(h);
 function open(){h.textContent='';add(h,'Reading the '+at.slice(1)+' folder','note');listing(at,function(l){h.textContent='';if(!l)return add(h,'The PicoMEM does not answer. Try again.');
-add(h,'Click a '+what+' to put it in '+name+'. Folder: '+at.slice(1));var u=document.createElement('ul'),n=0;h.append(u);
+add(h,'Click a '+what+(hd?' to use it as ':' to put it in ')+name+(hd?' after the next restart':'')+'. Folder: '+at.slice(1));if(k=='c')add(h,'The PC starts from C:. Choose a disk that has DOS on it.','box warn');var u=document.createElement('ul'),n=0;h.append(u);
 function line(t,f){var i=document.createElement('li');u.append(i);var q=btn(i,t,function(){if(!busy)f()});q.disabled=!f;return q}
 if(at!=root)line('Up one folder',function(){at=at.slice(0,at.lastIndexOf('/'));open()});
-l.forEach(function(f){if(f.d)line('Folder: '+f.n,function(){at+='/'+f.n;open()});else if(re.test(f.n)){n++;line(f.n+(f.u?' (in use now)':''),f.u?null:function(){insert(k,at+'/'+f.n,name)})}});
+l.forEach(function(f){if(f.d)line('Folder: '+f.n,function(){at+='/'+f.n;open()});else if(re.test(f.n)){n++;var z=line(f.n+(f.u?' (in use now)':''),f.u&&!hd?null:function(){if(hd)twice(z,name,function(){usedisk(k=='e'?1:0,at+'/'+f.n,f.n)});else insert(k,at+'/'+f.n,name)})}});
 if(!n)add(h,'There is no '+what+' in this folder.');
 if(k=='o'){add(h,'Not on the card yet? Choose the .iso file, or the .cue file and ALL its .bin files together.');var i=document.createElement('input');i.type='file';i.multiple=true;i.hidden=true;i.accept='.iso,.cue,.bin';h.append(i);
 btn(h,'Upload a CD',function(){if(!busy){i.value='';i.click()}});i.onchange=function(){if(i.files.length)sendcd([].slice.call(i.files))}}})}
@@ -132,6 +140,7 @@ catch(e){return no(e.message+'. The files already on the card are kept: choose t
 post('o',R+'/'+to,'','',function(e){later(e?'The CD is on the card, but it is NOT in the CD drive. Reason: '+e:to+' is in the CD drive.',e?'bad':'ok')})})})}
 function drivebtn(w,t,f){var e=w.querySelector('.e'),s=document.createElement('span');s.className='two';w.append(s);var b=btn(s,t,function(){if(!busy)f(b)});if(e)s.append(e)}
 [['a','A:'],['b','B:']].forEach(function(v,i){var w=$('drives').children[i];drivebtn(w,'Choose a floppy',function(b){chooser(w,v[0],'/FLOPPY',/\.img$/i,'floppy','drive '+v[1],b)})});
+[['c','C:'],['e','D:']].forEach(function(v,i){var w=$('drives').children[i+2];drivebtn(w,'Choose a hard disk',function(b){chooser(w,v[0],'/HDD',/\.(img|vhd)$/i,'hard disk',v[1],b)})});
 if($('cd'))drivebtn($('cd'),'Choose a CD',function(b){chooser($('cd'),'o','/CDROM',/\.(iso|cue)$/i,'CD','the CD drive',b)});
 else{var off=document.createElement('div');off.append(document.createElement('b'),document.createElement('span'));off.firstChild.textContent='CD drive:';off.lastChild.textContent='off';$('drives').append(off);drivebtn(off,'Turn it on in Settings',function(){location.hash='#tab-settings';setTimeout(function(){$('mc').parentNode.scrollIntoView()},50)})}
 function save(b,name){var l=document.createElement('a');l.href=URL.createObjectURL(b);l.download=name;document.body.append(l);l.click();l.remove();setTimeout(function(){URL.revokeObjectURL(l.href)},600000)}
@@ -275,7 +284,7 @@ bar(0);var q=await I.file(h.v,h.c,f.name,bar);save(q,f.name);say(f.name+' downlo
 function line0(){b.insertRow().insertCell().textContent='(empty)'}
 await run(async function(){V=await I.open();if(V.length==1)at=[{v:V[0],c:0,n:''}];L.querySelector('h2').textContent='Inside '+name;await dir();L.hidden=false;say('');L.scrollIntoView()},'Reading '+name)}
 var BL=[['1440','Floppy 1.44 MB (3.5 inch)'],['720','Floppy 720 KB (3.5 inch)'],['1200','Floppy 1.2 MB (5.25 inch)'],['360','Floppy 360 KB (5.25 inch)']];
-[20,32,40,80,120,250,504].forEach(function(m){BL.push(['h'+m,'Hard disk '+m+' MB'])});BL.forEach(function(o){$('nt').add(new Option(o[1],o[0]))});
+[20,32,40,80,120,250,504,1024,2047].forEach(function(m){BL.push(['h'+m,'Hard disk '+(m<1024?m+' MB':Math.round(m/1024)+' GB')])});BL.forEach(function(o){$('nt').add(new Option(o[1],o[0]))});
 $('nf').onsubmit=function(e){e.preventDefault();if(busy)return;var v=$('nt').value,h=v[0]=='h',n=$('nn').value.trim().replace(/\.img$/i,''),F=h?'/HDD':'/FLOPPY',p=F+'/'+n+'.img';if(!/^[A-Za-z0-9._~!#$%&()@^-]{1,13}$/.test(n)||n[0]=='.')return say('Type a name: 13 letters or numbers maximum, no space');
 lock(true);say('Creating '+n+'.img. DO NOT CLOSE THIS PAGE.','warn');post('m',F,'','',function(){post(h?'h':'u',p,v.slice(1),h?'':new Blob([blank(+v,Date.now()%4294967296)]),function(m){if(m){lock(false);return say('NOT CREATED: '+m)}
 later(p+' is ready. '+(h?'To use it, open the HDD folder, choose Options, Use as D:, then restart the PC. To start the PC from it later, type SYS D: in DOS first.':'It is empty and formatted. To use it, open the FLOPPY folder and choose Options.'),'ok')})})};
@@ -288,8 +297,7 @@ if(file&&/\.(img|ima|vhd)$/i.test(x.n))row('Look inside','See the files of this 
 if(used)row('Back up','Save a copy on this computer. Leave the PC at the DOS prompt until the end.',function(){if(!busy)backup(d+x.n,x.n)});
 if(a&&/^\/floppy\//i.test(d)&&/\.img$/i.test(x.n))['a','b'].forEach(function(k){row('Put in '+k.toUpperCase()+':','Use this floppy on the PC now.',function(){act(k,d+m)})});
 if(file&&/^\/hdd\//i.test(d)&&/\.(img|vhd)$/i.test(x.n))['C','D'].forEach(function(D,i){var b=row('Use as '+D+':','Start using it after the next restart of the PC.',function(){
-if(!b.ok){b.ok=1;b.className='bad';b.textContent='CHANGE '+D+':? Click again';return}
-lock(true);post(i?'e':'c',d+x.n,'','',function(e){if(e){lock(false);say('NOT CHANGED: '+e)}else later(D+': is '+x.n+' AFTER THE NEXT RESTART. EXIT ALL PROGRAMS on the PC, then restart it. Until then, the PC still uses the old disk. If the PC does not start from it, choose another image here or in the PicoMEM setup menu.','ok')})})});
+twice(b,D+':',function(){usedisk(i,d+x.n,x.n)})})});
 if(file&&/^\/cdrom\//i.test(d)&&/\.(iso|cue)$/i.test(x.n)){if($('cd'))row('Put in CD drive','Use this CD on the PC now.',function(){act('o',d+x.n)});else row('Put in CD drive','The CD drive is off: turn it on in Settings, then restart the PC.',function(){location.hash='#tab-settings'})}
 if(file&&/\.(img|ima|vhd|iso)$/i.test(x.n)){var u=row('Duplicate','Make a copy on the SD card, for example before you install something.',function(){if(busy)return;if(u.i)return u.i.focus();var i=u.i=document.createElement('input'),e=x.n.slice(x.n.lastIndexOf('.'));i.value=x.n.slice(0,-e.length).slice(0,11)+'-2'+e;u.n.textContent='';u.n.append(i);
 btn(u.n,'Make the copy',function(){var v=i.value.trim();if(busy||!v)return;if(v.slice(-e.length).toLowerCase()!=e.toLowerCase())v+=e;if(/^\/(floppy|hdd)\//i.test(d)&&v.length-e.length>13)return say('Type a shorter name: 13 characters maximum before '+e);if(r.some(function(q){return q.n.replace('/','').toLowerCase()==v.toLowerCase()}))return say('This name already exists');dup(d+x.n,x.n,used,v)});i.focus()})}
@@ -368,7 +376,7 @@ $('fi').onclick=function(){say('');lock(true);$('f1').hidden=true;$('f2').hidden
 step(0,'DO NOT TURN OFF THE PC. DO NOT CLOSE THIS PAGE.');$('ft').textContent='Sending '+f.name;
 post('x',U,'','',function(){post('u',U,'',f,function(e){if(e)return fail(e);
 step(1,'DO NOT TURN OFF THE PC. DO NOT CLOSE THIS PAGE.');$('fp').removeAttribute('value');$('ft').textContent='Checking every part of the file';
-post('w',U,'','',function(e){if(e)return fail(e);step(2,'DO NOT TURN OFF OR RESET THE PC! The firmware is being replaced. The PC may freeze, this is normal: LEAVE IT ON.');wait(Date.now())})},
+post('w',U,'','',function(e){if(e)return fail(e);step(2,'DO NOT TURN OFF OR RESET THE PC! The firmware is being replaced. The keyboard stops working and the PC may freeze. This is normal: LEAVE IT ON.');wait(Date.now())})},
 function(v){$('fp').value=v;$('ft').textContent='Sending '+f.name+': '+Math.floor(v)+'%'})})};
 function wait(t){var s=(Date.now()-t)/1000;$('fp').value=96*(1-Math.exp(-s/50));$('ft').textContent='Installing, '+Math.floor(s)+' seconds. About 2 minutes, the bar is an estimate.';
 if(s>300)return over('THE CARD DOES NOT ANSWER. Turn the PC off and on, then reload this page. If the card does not start, it must be programmed with the USB cable.');
@@ -377,4 +385,34 @@ var x=new XMLHttpRequest();x.open('GET','/');x.timeout=4000;x.onloadend=function
 if(!p)return void setTimeout(wait,2000,t);
 if(p.dataset.r=='ok'){var o=p.querySelector('span');$('v').querySelector('span').textContent=o?o.textContent:'?';post('x',U,'','',function(){over('UPDATE FINISHED. TURN THE PC OFF AND ON NOW.','ok')})}
 else over('NOT INSTALLED: '+(p.dataset.r||'the card has restarted')+'. The old firmware is still there. TURN THE PC OFF AND ON NOW.')};x.send()}})();
+(function(){var D='/PROFILES',U=$('pr'),C=$('sc').dataset.c.split(' '),S=$('s').dataset.v.split('-').slice(0,11).join('-'),names=[],read;
+function disc(){var c=$('cd'),s=c&&c.querySelector('span').textContent;return !c?null:s=='no disc'?'':s}
+function good(o){return o&&typeof o.sound=='string'&&typeof o.setup=='string'&&/^[nsg](-[0-9a-f]{1,3}){10}$/.test(o.sound)&&/^\d{1,2}(-[0-9a-f]{1,3}){8}$/.test(o.setup)&&(o.cd===null||typeof o.cd=='string'&&o.cd.length<80&&!/\.\./.test(o.cd))}
+function sum(o){var s=o.sound.split('-'),c=o.setup.split('-'),l=[{n:'No sound card',s:'Sound Blaster',g:'Ultrasound'}[s[0]]],a=function(v,t){if(v)l.push(t)};a(s[4]=='1',s[5]=='1'?'MT-32':'MIDI');a(s[6]!='0','Covox');a(s[7]=='1'&&s[0]!='s','AdLib');a(s[8]!='0','Game Blaster');a(s[9]!='0','Tandy');a(s[10]!='0','Mindscape');
+a(c[0]=='1'||c[1]=='1','more RAM');a(c[2]!='0','EMS');a(o.cd,'CD: '+o.cd);return l.join(', ')}
+function same(o){return o.sound==S&&o.setup==C[1]&&(o.cd===null||o.cd===disc())}
+function text(p){return new Promise(function(ok){var x=new XMLHttpRequest();x.open('GET','/?f='+encodeURIComponent(p));x.onloadend=function(){ok(x.status==200?x.responseText:'')};x.send()})}
+function none(t){U.textContent='';add(U.appendChild(document.createElement('li')),t)}
+function send(k,p){return new Promise(function(ok){post(k,p,'','',function(e){ok(e.trim())})})}
+async function use(n,o){if(busy)return;lock(true);say('Changing to '+n+'. DO NOT CLOSE THIS PAGE.','warn');var w=[],bad=[],again=o.setup!=C[0];
+if(o.setup!=C[1])w.push({k:'p',v:o.setup,t:'Memory, network, CD drive and clock'});if(o.sound!=S)w.push({k:'s',v:o.sound,t:'Sound'});
+for(var r=0;r<2;r++)for(var i=0;i<w.length;i++)if(!w[i].ok){w[i].e=await send(w[i].k,'/'+w[i].v);w[i].ok=!w[i].e}
+w.forEach(function(x){if(!x.ok){bad.push(x.t+' NOT CHANGED: '+x.e);if(x.k=='p')again=C[1]!=C[0]}});
+if(o.cd!==null&&o.cd!==disc()){var e='';if(!$('cd'))e='the CD drive is off. Restart the PC, then use this profile again';else if(!o.cd)e=await send('o','/');else{var k=o.cd.lastIndexOf('/')+1,at='/CDROM'+(k?'/'+o.cd.slice(0,k-1):''),m=o.cd.slice(k).toLowerCase(),f=await new Promise(function(ok){listing(at,function(l){ok(l&&(l.filter(function(q){return !q.d&&q.n.toLowerCase()==m+'.iso'})[0]||l.filter(function(q){return !q.d&&q.n.toLowerCase()==m+'.cue'})[0]))})});e=f?await send('o',at+'/'+f.n):'the image '+o.cd+' is not in the CDROM folder'}
+if(e)bad.push('CD NOT CHANGED: '+e)}
+later((bad.length?n+' is NOT complete. '+bad.join('. ')+'.':n+' is in use.')+(again?' RESTART THE PC to use the new memory, network, CD drive and clock settings.':''),bad.length?'bad':'ok')}
+function load(){if(read)return;read=1;listing(D,async function(l){if(!l){read=0;return none('The PicoMEM does not answer. Open this tab again.')}l=l.filter(function(f){return !f.d&&/\.txt$/i.test(f.n)});names=l.map(function(f){return f.n.slice(0,-4).toLowerCase()});if(!l.length)return none('No profile saved yet.');
+var R=[];for(var i=0;i<l.length;i++){var o=null;try{o=JSON.parse(await text(D+'/'+l[i].n))}catch(e){}R.push([l[i].n.slice(0,-4),good(o)?o:null])}U.textContent='';
+R.forEach(function(v){var n=v[0],o=v[1],i=document.createElement('li'),h=document.createElement('b');U.append(i);h.textContent=n+(o&&same(o)?' (in use)':'');i.append(h);add(i,o?sum(o):'This file is not a profile, or it can\'t be read.','note');
+if(o){var b=btn(i,'Use '+n,function(){use(n,o)});b.disabled=same(o)}
+var y=btn(i,'Delete',function(){if(busy)return;if(y.ok)act('x',D+'/'+n+'.txt');else{y.ok=1;y.className='bad';y.textContent='DELETE '+n+'? Click again'}})})})}
+$('pf').onsubmit=async function(e){e.preventDefault();var n=$('pn').value.trim(),c;if(busy)return;if(!/^[A-Za-z0-9][A-Za-z0-9 _-]*$/.test(n))return say('Type a name for the profile: letters, numbers and spaces');
+if(names.indexOf(n.toLowerCase())>=0)return say('There is already a profile with this name. Delete it first, or choose another name');
+lock(true);await send('m',D);c=JSON.stringify({sound:S,setup:C[1],cd:disc()});post('u',D+'/'+n+'.txt','',new Blob([c]),function(e){if(e){lock(false);return say('NOT SAVED: '+e)}later('Profile '+n+' saved.','ok')})};
+function look(){if(tab=='settings')load()}addEventListener('hashchange',function(){setTimeout(look)});setTimeout(look)})();
+$('vc').onclick=async function(){var b=$('vc'),m=$('vm'),t=new AbortController(),w=setTimeout(function(){t.abort()},15000),v=/^unofficial (\d+)( test)?/.exec($('v').querySelector('span').textContent),n;b.disabled=true;m.textContent='Asking GitHub';
+try{var r=await fetch('https://api.github.com/repos/jet5y/ISA-PicoMEM/releases/latest',{signal:t.signal,credentials:'omit',cache:'no-store'});if(!r.ok)throw 0;n=/^pm2-unofficial-(\d+)$/.exec((await r.json()).tag_name);if(!n||!v)throw 0;
+if(+n[1]>+v[1]||(+n[1]==+v[1]&&v[2])){m.textContent='A NEWER VERSION IS AVAILABLE: unofficial '+n[1]+'. ';var a=document.createElement('a');a.href='https://github.com/jet5y/ISA-PicoMEM/releases/tag/pm2-unofficial-'+n[1];a.target='_blank';a.rel='noreferrer';a.textContent='Read about it and download it';m.append(a)}
+else m.textContent=v[2]?'This is a test version, newer than the last release (unofficial '+n[1]+').':'You have the latest version.'}
+catch(e){m.textContent='The check did not work. This computer needs the Internet for it. Try again later.'}clearTimeout(w);b.disabled=false};
 onhashchange=show;show();if(d!='/'&&tab=='files')$('path').parentNode.scrollIntoView();try{var pm=JSON.parse(sessionStorage.pm);delete sessionStorage.pm;say(pm[0],pm[1])}catch(e){}</script>

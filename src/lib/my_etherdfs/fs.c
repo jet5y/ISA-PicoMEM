@@ -184,7 +184,8 @@ static void dfs_find_free(FATFS *fs)
   if (fs->winsect == fs->fatbase + n/128 && !(((const uint32_t *)fs->win)[n%128] & 0x0FFFFFFF)) return;   // The next one is free
   if (dfs_flush() != FR_OK) return;
   dfs_c.fid = -1;                                         // dfs_buf is used here
-  const uint32_t from = fs->last_clst, *e = (const uint32_t *)dfs_buf;
+  const uint32_t *e = (const uint32_t *)dfs_buf;
+  uint32_t from = fs->last_clst;
   for (uint32_t left = fs->n_fatent - 2; left; )
   {
     const uint32_t base = n & ~127u;
@@ -194,13 +195,25 @@ static void dfs_find_free(FATFS *fs)
     const uint32_t sec = (cnt + 127)/128;
     if (disk_read(fs->pdrv, dfs_buf, s, sec) != RES_OK) return;    // FatFs will try, and give the error
     if (fs->winsect >= s && fs->winsect < s + sec) memcpy(dfs_buf + (fs->winsect - s)*512, fs->win, 512);  // Maybe not yet written
+    bool back = false;
     for (uint32_t i = n - base; i < cnt && left; i++, left--)
-      if (!(e[i] & 0x0FFFFFFF))
+      if (fs->back_clst && (e[i] & 0x0FFFFFFF))           // The hole of an overwritten file is full
+      {
+        n = fs->back_clst + 1;
+        if (n >= fs->n_fatent) n = 2;
+        from = fs->last_clst = fs->back_clst;             // Not searched between the two
+        fs->back_clst = 0;
+        left = fs->n_fatent - 2;
+        back = true;
+        break;
+      }
+      else if (!(e[i] & 0x0FFFFFFF))
       {
         fs->last_clst = base + i - 1;
         if (!dfs_to || base + i - from > dfs_to - dfs_from) { dfs_from = from; dfs_to = base + i; }
         return;
       }
+    if (back) continue;
     n = base + cnt;
     if (n >= fs->n_fatent) n = 2;
   }
