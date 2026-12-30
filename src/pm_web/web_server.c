@@ -113,7 +113,7 @@ static bool locked;
 #define SEC_HEADERS \
     "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n" \
     "Referrer-Policy: no-referrer\r\n" \
-    "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' https://api.github.com/repos/jet5y/ISA-PicoMEM/releases/latest\r\n" \
+    "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' https://api.github.com/repos/jet5y/ISA-PicoMEM/releases/latest https://raw.githubusercontent.com/jet5y/ISA-PicoMEM/firmware/\r\n" \
     "Connection: close\r\n"
 
 #define HTTP_PAGE "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" SEC_HEADERS "\r\n"
