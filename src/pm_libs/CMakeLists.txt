@@ -31,6 +31,8 @@ target_sources(pm_libs INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}/pm_setcfg.cpp
     ${CMAKE_CURRENT_LIST_DIR}/pm_update.cpp
     ${CMAKE_CURRENT_LIST_DIR}/pm_bios_menu.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/pm_bios_text.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/pm_names.c
     ${CMAKE_CURRENT_LIST_DIR}/pm_watcom/w_bios.cpp
     ${CMAKE_CURRENT_LIST_DIR}/inputs/players/player.c
     ${CMAKE_CURRENT_LIST_DIR}/inputs/pm_inputs.c

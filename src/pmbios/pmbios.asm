@@ -104,7 +104,7 @@ STR_CRLF      DB 0x0D,0x0A,0
 STR_Init2     DB ' - Init: ',0
 STR_InitEnd   DB ' End',0x0D,0x0A,0
 
-STR_PICOMEMSTART DB ' BIOS by FreddyV ',__DATE__,0
+STR_PICOMEMSTART DB ' BIOS by FreddyV, JetMEM by jet5y ',__DATE__,0
 STR_SEGMENT   DB 0x0D,0x0A,' ',254,' ROM @',0
 STR_IOPORT    DB ' - Port'  ; Don't move !
 STR_DDOT      DB ' :'

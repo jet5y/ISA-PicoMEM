@@ -368,9 +368,12 @@ static bool sd_wait_ready(sd_card_t *sd_card_p, uint32_t timeout) {
     // Keep sending dummy clocks with DI held high until the card releases the
     // DO line
     uint32_t start = millis();
-    do {
+    // PICOMEM CHANGES HERE : The card can be busy much longer than the sound buffers last (10 ms), mainly after small writes
+    for (;;) {
         resp = sd_spi_write_read(sd_card_p, 0xFF);
-    } while (resp != 0xFF && millis() - start < timeout);
+        if (resp == 0xFF || millis() - start >= timeout) break;
+        pm_audio_domix(false);
+    }
     /* Checking for 0xFF provides a little extra margin to 
     make sure that DO has gone high and stayed there.
     (the alternative is to accept the first non-zero byte) */
@@ -767,6 +770,7 @@ static bool sd_wait_token(sd_card_t *sd_card_p, uint8_t token) {
         if (token == sd_spi_read(sd_card_p)) {
             return true;
         }
+        pm_audio_domix(false);  // PICOMEM CHANGES HERE
     } while (millis() - start < sd_timeouts.sd_command);
 
     DBG_PRINTF("sd_wait_token: timeout\n");

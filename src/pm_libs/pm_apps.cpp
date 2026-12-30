@@ -2,6 +2,7 @@
 // Running from the BIOS
 
 #include <stdio.h>
+#include "pm_bios_text.h"
 #include "pico/stdlib.h"
 #include <string.h>
 
@@ -354,27 +355,8 @@ void pm_apps_biosmenu(uint8_t menu,uint8_t sub)
          break;
 
    case 3 :  // Memory speed test Command
-         uint32_t test_begin, test_elapsed;
-
-         PC_Setpos(DISP_X,4);
-         PC_printf("Not Implemented Yet");
-   /*
-         float test_speed;
-
-         uint16_t PC_RamSize;
-         PC_RamSize = PC_MEM+PC_MEM_H*256;
-
-         Y=4;
-         PC_Setpos(DISP_X,Y++);
-         PC_printf("Memory Test (PC RAM Size %dKB)",PC_RamSize);
-
-         test_begin = time_us_32();
-
-         test_elapsed = time_us_32() - test_begin;
-         test_speed = 1000000.0 * 4* 1024.0 / test_elapsed;
-         PC_Setpos(DISP_X,Y++);
-         PC_printf("PC RAM R/W Speed  : %d KB/s", (uint16_t)test_speed);
-*/
+         uint32_t test_begin;
+         pm_app_memspeed(PM_BIOSADDRESS<<4,PC_MEM+PC_MEM_H*256);
          break;
     case 2 :  // PC ROM DUMP         
 

@@ -165,9 +165,9 @@ read_186:
 	.286
 	rep	insw
 	.8086
-	jnc	read_186_1		;is there an extra byte?
-	in	ax,dx			;yes, read the next word and store a
-	stosb				;  byte.
+	jmp	short read_186_1	;nothing more : CX was made even. The carry is set for an even
+	in	ax,dx			;  length, so "jnc" read one word too much here and
+	stosb				;  wrote one byte after the buffer (Found by StevenC)
 read_186_1:
 	ret
 ;
@@ -251,7 +251,7 @@ endif
 
 	public	copyright_msg
 if PicoMEM  eq 1
-copyright_msg	db	"PicoMEM (NE2000) Packet Driver 0.5, version "
+copyright_msg	db	"PicoMEM (NE2000) Packet Driver 0.5a version "
 else
 copyright_msg	db	"Packet driver for NE2000, version "
 endif

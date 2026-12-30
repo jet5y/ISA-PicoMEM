@@ -97,7 +97,8 @@ extern volatile uint8_t g_fdd_media_changed[2];  // bios_disk.cpp: INT 13h "disk
 #include "pm_libs/pm_libs.h"
 #include "pm_libs/bus_irq.h"
 #include "pm_libs/pm_apps.h"
-#include "pm_libs/pm_bios_menu.h"
+#include "pm_libs/pm_bios_text.h"
+#include "pm_libs/pm_names.h"
 #include "pm_libs/isa_dma.h"
 #include "pm_pccmd.h"
 
@@ -2119,7 +2120,7 @@ watchdog_disable();
      g_fdd_media_changed[0] = g_fdd_media_changed[1] = 0;
      if (PM_EnableSD())
       {
-       char imgpath[64+26];
+       static char imgpath[PM_IMAGE_PATH];
        PM_INFO("[DSK][HDD] Mount\n");
 #if PM_WEB
        pm_undo_detach();
@@ -2143,8 +2144,8 @@ watchdog_disable();
             {
             if (strcmp(PM_Config->HDD[i].name,""))  // Skip if disk name is empty
                { // Pick the volume prefix from the saved attribute
-                const char *vol_prefix = vol_bit ? "1" : "0";
-                sprintf(imgpath, "%s:/HDD/%s%s.img", vol_prefix, PM_Config->HDDPath[i], PM_Config->HDD[i].name);
+                pm_image_path(imgpath, sizeof imgpath-4, vol_bit ? "1:/HDD/" : "0:/HDD/", PM_Config->HDDPath[i], PM_Config->HDD[i].name, ".img", ".vhd");
+                strcat(imgpath,".img");
                 PM_INFO("[DSK][HDD] HDD%d: %s\n",i,imgpath);
 
                 int8_t mountres=pm_mounthddimage(imgpath,i+1);    // Mount the disk image
@@ -2186,7 +2187,7 @@ watchdog_disable();
 
      if (PM_EnableSD())
       {
-       char imgpath[64+30];
+       static char imgpath[PM_IMAGE_PATH];
  
        for (int i=0;i<2;i++)
          {
@@ -2222,8 +2223,8 @@ watchdog_disable();
             if (strcmp(PM_Config->FDD[i].name,""))
                {
                 // Pick the volume prefix from the saved attribute
-                const char *vol_prefix = vol_bit ? "1" : "0";
-                sprintf(imgpath, "%s:/FLOPPY/%s%s.img", vol_prefix, PM_Config->FDDPath[i], PM_Config->FDD[i].name);
+                pm_image_path(imgpath, sizeof imgpath-4, vol_bit ? "1:/FLOPPY/" : "0:/FLOPPY/", PM_Config->FDDPath[i], PM_Config->FDD[i].name, ".img", NULL);
+                strcat(imgpath,".img");
                 PM_INFO("[DSK][FDD] FDD%d: %s\n",i,imgpath);
                
                 int8_t mountres=pm_mountfddimage(imgpath,i);       // Mount the floppy image
@@ -2374,7 +2375,7 @@ watchdog_enable(8000, true);
         // PM_CmdDataL page index, PM_CmdDataH reserved for future use
         PM_INFO ("BIOS Menu page %d\n",PM_CmdDataL);
 
-        DrawPageById(PM_CmdDataL);
+        pm_bios_draw(PM_CmdDataL);   // Fixed text of the page, or a warning
 
         PC_End();     // Tell the PC Command loop to end
         PM_Status=STAT_READY;

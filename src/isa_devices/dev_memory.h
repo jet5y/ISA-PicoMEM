@@ -91,6 +91,7 @@ extern void display_memindex();
 extern void dev_memory_init(uint32_t biosaddr);
 extern void dev_memory_install_all();
 extern uint8_t dev_memory_install(uint8_t MEM_Type, uint32_t Pico_Offset);
+extern uint8_t dev_memory_fill_bios_hole();
 
 extern void dev_memory_remove_ram();
 extern void dev_memorytype_remove(uint8_t type);

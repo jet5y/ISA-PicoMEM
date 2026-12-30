@@ -493,7 +493,8 @@ typedef struct PMCFG_t {
     uint8_t  ID;		  // Configuration ID, should be 0xAA
 	uint8_t  VERSION;	  // Configuration Version
 	uint16_t MKE_Port;    // MKE CR-ROM Port
-	uint8_t  spare1[32];  // Was ROM Variable, no more needed
+	uint8_t  spare1[31];  // Was ROM Variable, no more needed
+	uint8_t  BiosUMB;     // RAM in the 8Kb after the BIOS RAM (Was the end of a ROM name : always 0 in an old file)
 //130 Bytes
     uint8_t  MEM_Map[64]; // Memory configuration MAP
     uint8_t  EMS_Port;    // EMS Port table index (0, No EMS)

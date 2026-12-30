@@ -17,6 +17,9 @@
 #include "../isa_devices/dev_tandy.h"
 #include "../isa_devices/dev_mindscape.h"
 #include "../isa_devices/dev_covox.h"
+#include "../isa_devices/dev_adlib.h"
+#include "../isa_devices/dev_cdrom_mke.h"
+#include "../audio_devices/sbdsp/sbdsp.h"
 #include "../audio_devices/dev_audiomix.h"
 #include "pm_disk.h"
 #include "pm_setcfg.h"
@@ -131,6 +134,27 @@ void pm_soundcfg_text(char *text, size_t size)
     to_text(&cfg, text, size);
     size_t n = strlen(text);
     snprintf(text + n, size - n, "%s-%u-%x-%x-%x", cfg.cvx ? "" : "-0", cfg.adlib, cfg.cms, cfg.tdy, cfg.mmb);
+}
+
+// Sound devices now, also after a change by PMINIT : "port-IRQ-state" for each. State 0: Off, 1: On, 2: used by a program
+void pm_soundcfg_state(char *text, size_t size)
+{
+    const uint16_t a = dev_audiomix.dev_active;
+    const struct { bool on; uint16_t port; uint8_t irq; uint16_t mask; } d[] = {
+        { dev_sbdsp_active, dev_sbdsp_baseport, sbdsp.irq, AD_SBDSP },
+        { dev_gus.active, dev_gus.baseport, dev_gus_irq, AD_GUS },
+        { dev_adlib.active, 0x388, 0, AD_ADLIB },
+        { dev_mpu_installed(), 0x330, 0, AD_MPU },
+        { dev_cvx.active, dev_cvx.baseport, 0, AD_CVX },
+        { dev_cms.active, dev_cms.baseport, 0, AD_CMS },
+        { dev_tdy.active, dev_tdy.baseport, 0, AD_TDY },
+        { dev_mmb.active, dev_mmb.baseport, 0, AD_MMB },
+        { dev_cdrom_mke.active, dev_cdrom_mke.baseport, 0, AD_CD },
+    };
+    size_t n = 0;
+    text[0] = 0;
+    for (auto &x : d) if (n + 14 < size)
+        n += snprintf(text + n, size - n, "%s%x-%u-%u", n ? " " : "", x.on ? x.port : 0, x.on ? x.irq : 0, !x.on ? 0 : a & x.mask ? 2 : 1);
 }
 
 // Ports used by the cards. Zero : not used

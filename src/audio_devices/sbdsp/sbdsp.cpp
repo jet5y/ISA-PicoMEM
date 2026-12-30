@@ -31,6 +31,7 @@ uint32_t PM_DMA_SendTime;
 
 #include "sbdsp.h"
 #include "sb_test.h"
+#include "sb_filter.h"
 #include <stdlib.h>
 #include <unistd.h>
 extern "C" char __HeapLimit;
@@ -1363,35 +1364,52 @@ static void sbdsp_updatebuffer_old(int16_t* buff,uint32_t samples)
 
 }
 
-// Mono 8 bit samples to the 49716 Hz stereo output : Line between two samples, then a one pole low pass
-// near half of the sample rate. Without this, the steps between the samples are heard as noise.
+// Mono 8 bit samples to the 49716 Hz stereo output, with the steep low pass of a Sound Blaster 16 : it follows the
+// sample rate. Without it, the steps between the samples are heard as noise.
 // The sum with the music is limited : Going over 16 bits changes the sign and makes a loud noise.
+static int16_t  sbf_hist[SBF_TAPS*2];           // Last samples, twice : no wrap in the loop
+static uint32_t sbf_w=0, sbf_quiet=SBF_TAPS;    // Next place, number of silent samples in a row
+
+static __force_inline int32_t sbf_out(uint32_t pos)     // pos : 0 to 65535, between two samples
+{
+  const int16_t *x=&sbf_hist[sbf_w];
+  int step=1;
+  if (pos>32768) { pos=65536-pos; x+=SBF_TAPS-1; step=-1; }
+  uint32_t p=pos>>11, f=pos&2047;               // Line between two rows of the table
+  if (p==SBF_PHASES/2) { p--; f=2048; }
+  const int16_t *a=sbf_table[p], *b=sbf_table[p+1];
+  int32_t sa=0,sb=0;                            // 8192 * the sum of the absolute values : far below 31 bits
+  for (int k=0;k<SBF_TAPS;k++,x+=step) { sa+=a[k]*x[0]; sb+=b[k]*x[0]; }
+  sa>>=11; sb>>=11;                             // 4 more bits
+  return (sa+(((sb-sa)*(int32_t)f)>>11)+8)>>4;
+}
+
 void __not_in_flash_func(sbdsp_updatebuffer)(int16_t* buff,uint32_t samples)
 {
-  static int32_t s0=0,s1=0,filter=0;
   if (sb_old_playback) { sbdsp_updatebuffer_old(buff,samples); return; }
   if (sbdsp.dma_stereo) return;
 
-  uint32_t w=((uint32_t)sbdsp.sample_step*201)>>6;          // Pi * rate / output rate, 16 bit fraction
-  int32_t  coef=(int32_t)(((uint64_t)w<<15)/(65536u+w));    // 15 bit fraction
   for (uint32_t sn=0;sn<samples*2;sn+=2)
     {
       if (sbdsp.readsample)
         {
           int8_t b;
-          s0=s1;
+          int16_t s=0;                                    // Nothing to play : Go to the silence
           if (afifo_take_sample8(&sbdsp_fifo,&b))
             {
-              s1=(((int32_t)(uint8_t)b)-128)*64;            // -8192 to 8128
+              s=(int16_t)((((int32_t)(uint8_t)b)-128)*64);  // -8192 to 8128
               if (sbdsp_fifo.state==FIFO_STATE_STOPPED) SBT_ADD(SBT_EMPTY);
-            } else s1=0;                                    // Nothing to play : Go to the silence
+            }
+          sbf_hist[sbf_w]=sbf_hist[sbf_w+SBF_TAPS]=s;
+          if (++sbf_w==SBF_TAPS) sbf_w=0;
+          if (s) sbf_quiet=0; else if (sbf_quiet<SBF_TAPS) sbf_quiet++;
         }
-      int32_t v=s0+(((s1-s0)*(int32_t)(sbdsp.increment>>1))>>15);
+      uint32_t pos=sbdsp.increment;
       uint16_t prev=sbdsp.increment;
       sbdsp.increment+=sbdsp.sample_step;
       sbdsp.readsample=(sbdsp.increment<=prev);
-      filter+=(((v*16)-filter)*(int64_t)coef)>>15;          // 4 more bits, no small steps left
-      int32_t o=sbt.mute ? 0 : (filter+8)>>4;
+      if (sbf_quiet>=SBF_TAPS || sbt.mute) continue;
+      int32_t o=sbf_out(pos);
       int32_t l=buff[sn]+o, r=buff[sn+1]+o;
       buff[sn]  =(int16_t)(l>32767 ? 32767 : l<-32768 ? -32768 : l);
       buff[sn+1]=(int16_t)(r>32767 ? 32767 : r<-32768 ? -32768 : r);

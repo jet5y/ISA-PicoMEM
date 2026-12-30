@@ -50,8 +50,11 @@ dev_gus_t dev_gus = {false,0,0};
 // Set the IRQ and DMA for the GUS
 // IRQ can be 3,5,7
 // DMA can be 1,3
+uint8_t dev_gus_irq=5;
+
 uint8_t dev_gus_set_irq_dma(uint8_t irq,uint8_t dma)
 {
+ dev_gus_irq=irq;
  GUS_SetIRQDMA(irq,dma);
  if (irq==BV_IRQ)
      {

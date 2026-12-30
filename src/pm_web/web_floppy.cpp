@@ -15,6 +15,7 @@
 #include "../pm_libs/pm_disk.h"
 #include <stddef.h>
 #include "web_floppy.h"
+#include "../pm_libs/pm_names.h"
 #include "web_samefile.h"
 #include "../pm_libs/pm_undo.h"
 
@@ -78,6 +79,11 @@ static bool name_ok(const char *n)                // Same characters as CMD_FDD_
     return true;
 }
 
+static bool length_ok(const char *name, size_t n) // Without the extension. The other characters are replaced in the short name
+{
+    return n <= PM_NAME_LONG && (n > PM_NAME_SHORT || name_ok(name));
+}
+
 static bool size_ok(FSIZE_t size)                 // Same sizes as the imageDisk object
 {
     static const uint16_t kb[] = { 160, 180, 200, 320, 360, 400, 720, 1200, 1440, 2880 };
@@ -100,7 +106,7 @@ static void eject(uint8_t d)
 web_floppy_res_t web_floppy_set(uint8_t d, const char *path)
 {
     static FIL f;                                 // Too big for the stack
-    static char full[96];
+    static char full[PM_IMAGE_PATH];
     if (d > 1) return WF_NAME;
     if (d == 0 && INT13_CDFDD_Active()) return WF_BUSY;    // Drive A: is the CD-ROM boot image
     if (!strcmp(path, "/")) { eject(d); pm_disk_update_fdd_nb(); return pm_SaveFloppyConfig() ? WF_OK : WF_NOT_SAVED; }
@@ -113,7 +119,7 @@ web_floppy_res_t web_floppy_set(uint8_t d, const char *path)
     size_t dir = (size_t)(name - path), n = strlen(name);
     if (n < 5 || strcasecmp(name + n - 4, ".img") != 0) return WF_NAME;
     n -= 4;
-    if (n >= sizeof PM_Config->FDD[d].name || dir >= sizeof PM_Config->FDDPath[d] || !name_ok(name)) return WF_NAME;
+    if (dir >= sizeof PM_Config->FDDPath[d] || !length_ok(name, n)) return WF_NAME;
     snprintf(full, sizeof full, "0:/FLOPPY/%s", path);
 
     // Check the new image before to remove the current one
@@ -136,8 +142,7 @@ web_floppy_res_t web_floppy_set(uint8_t d, const char *path)
     if (pm_mountfddimage(full, d) != 0 || imageDiskList[d] == NULL) { eject(d); pm_disk_update_fdd_nb(); return WF_SD; }
     memcpy(PM_Config->FDDPath[d], path, dir);
     PM_Config->FDDPath[d][dir] = 0;
-    memcpy(PM_Config->FDD[d].name, name, n);
-    PM_Config->FDD[d].name[n] = 0;
+    pm_image_short("0:/FLOPPY/", PM_Config->FDDPath[d], name, n, ".img", NULL, PM_Config->FDD[d].name);
     PM_Config->FDD[d].size = (uint16_t)(size / 1024);
     PM_Config->FDD_Attribute[d] = 0x80;           // PicoMEM image, on the SD
     pm_disk_update_fdd_nb();                      // Number of drives given by Int 13h, function 8
@@ -148,7 +153,7 @@ web_floppy_res_t web_floppy_set(uint8_t d, const char *path)
 void web_floppy_name(uint8_t d, char *text, size_t size)
 {
     if (d == 0 && INT13_CDFDD_Active())       snprintf(text, size, "CD-ROM boot disk");
-    else if (PM_Config->FDD_Attribute[d] & 0x80) snprintf(text, size, "%.63s%.13s%s", PM_Config->FDDPath[d], PM_Config->FDD[d].name,
+    else if (PM_Config->FDD_Attribute[d] & 0x80) snprintf(text, size, "%.63s%s%s", PM_Config->FDDPath[d], pm_image_full("0:/FLOPPY/", PM_Config->FDDPath[d], PM_Config->FDD[d].name),
                                                           PM_Config->FDD_Attribute[d] & 0x40 ? " (USB)" : "");
     else                                      snprintf(text, size, "no image");
 }
@@ -171,7 +176,7 @@ bool web_hdd_changed(uint8_t d) { return hdd_old[d].changed; }
 static bool hdd_text(const char *path, const char *name, const char *more, char *text, size_t size)
 {
     if (!name[0]) snprintf(text, size, "no image");
-      else snprintf(text, size, "%.63s%.13s%s", path, name, more);
+      else snprintf(text, size, "%.63s%s%s", path, pm_image_full("0:/HDD/", path, name), more);
     return name[0] != 0;
 }
 
@@ -185,8 +190,9 @@ bool web_hdd_name(uint8_t d, bool next, char *text, size_t size)
 
 static FRESULT hdd_open(FIL *f, uint8_t d)        // Next image of this disk
 {
-    static char p[96];
-    snprintf(p, sizeof p, "0:/HDD/%.63s%.13s.img", PM_Config->HDDPath[d], PM_Config->HDD[d].name);
+    static char p[PM_IMAGE_PATH];
+    pm_image_path(p, sizeof p - 4, "0:/HDD/", PM_Config->HDDPath[d], PM_Config->HDD[d].name, ".img", ".vhd");
+    strcat(p, ".img");
     FRESULT fr = f_open(f, p, FA_READ);
     if (fr != FR_NO_FILE) return fr;
     strcpy(p + strlen(p) - 3, "vhd");
@@ -198,14 +204,14 @@ bool web_hdd_new_ok(const char *path)
     if (strncasecmp(path, "/HDD/", 5) != 0) return false;
     path += 5;
     size_t n = strlen(path);
-    return n > 4 && n - 4 < sizeof PM_Config->HDD[0].name && strcasecmp(path + n - 4, ".img") == 0 && !strchr(path, '/') && name_ok(path);
+    return n > 4 && n - 4 <= PM_NAME_LONG && strcasecmp(path + n - 4, ".img") == 0 && !strchr(path, '/') && name_ok(path);
 }
 
 web_floppy_res_t web_hdd_set(uint8_t d, const char *path)
 {
     static FIL f;                                 // Too big for the stack
     static FILINFO fi;
-    static char full[96], new_path[64], new_name[14];
+    static char full[PM_IMAGE_PATH], new_path[64], new_name[14];
     static uint8_t foot[512];
     if (d > 3) return WF_NAME;
     new_path[0] = new_name[0] = 0;
@@ -222,9 +228,8 @@ web_floppy_res_t web_hdd_set(uint8_t d, const char *path)
         if (n < 5) return WF_NAME;
         n -= 4;
         const bool vhd = strcasecmp(name + n, ".vhd") == 0;
-        if ((!vhd && strcasecmp(name + n, ".img") != 0) || n >= sizeof new_name || dir >= sizeof new_path || !name_ok(name)) return WF_NAME;
+        if ((!vhd && strcasecmp(name + n, ".img") != 0) || dir >= sizeof new_path || !length_ok(name, n)) return WF_NAME;
         memcpy(new_path, path, dir); new_path[dir] = 0;
-        memcpy(new_name, name, n);   new_name[n] = 0;
 
         snprintf(full, sizeof full, "0:/HDD/%s", path);
         FRESULT fr = f_stat(full, &fi);
@@ -244,6 +249,7 @@ web_floppy_res_t web_hdd_set(uint8_t d, const char *path)
             strcpy(full + strlen(full) - 3, "img");          // This one would be used
             if (f_stat(full, &fi) == FR_OK) return WF_TWIN;
         }
+        pm_image_short("0:/HDD/", new_path, name, n, ".img", ".vhd", new_name);
         for (uint8_t i = 0; i < 4; i++) {         // Two disks writing to one file would damage it
             if (i == d || !PM_Config->HDD[i].name[0] || (PM_Config->HDD[i].size >> 8) == 0xFE || (PM_Config->HDD_Attribute[i] & 0x40)) continue;
             if (hdd_open(&f, i) != FR_OK) continue;
@@ -356,8 +362,8 @@ bool web_image_maybe(const char *name, FSIZE_t size)
         const FIL *m = mounted(i);
         if (!m || f_size(m) != size) continue;
         const char *n = i < 2 ? PM_Config->FDD[i].name : hdd_old[i - 2].changed ? hdd_old[i - 2].name : PM_Config->HDD[i - 2].name;
-        size_t l = strlen(n);
-        if (l && strncasecmp(name, n, l) == 0 && name[l] == '.') return true;
+        const char *e = strrchr(name, '.');
+        if (n[0] && e && pm_name_is(name, (size_t)(e - name), n)) return true;
     }
     return false;
 }
@@ -372,7 +378,7 @@ bool web_hdd_next(const FIL *f)                   // Needed by the next start of
 web_floppy_res_t web_cd_set(const char *path)
 {
     static FILINFO fi;                            // Too big for the stack
-    static char full[96];
+    static char full[PM_IMAGE_PATH];
     if (!dev_cdr_installed()) return WF_BUSY;
     if (strcmp(path, "/") == 0) {
         PM_Config->CDR.name[0] = 0;
@@ -387,7 +393,7 @@ web_floppy_res_t web_cd_set(const char *path)
         if (n < 5) return WF_NAME;
         n -= 4;
         const bool cue = strcasecmp(name + n, ".cue") == 0;
-        if ((!cue && strcasecmp(name + n, ".iso") != 0) || n >= sizeof PM_Config->CDR.name || dir >= sizeof PM_Config->CDRPath || !name_ok(name)) return WF_NAME;
+        if ((!cue && strcasecmp(name + n, ".iso") != 0) || dir >= sizeof PM_Config->CDRPath || !length_ok(name, n)) return WF_NAME;
         snprintf(full, sizeof full, "0:/CDROM/%s", path);
         FRESULT fr = f_stat(full, &fi);
         if (fr == FR_NO_FILE || fr == FR_NO_PATH || fr == FR_INVALID_NAME || (fr == FR_OK && (fi.fattrib & AM_DIR))) return WF_NOT_FOUND;
@@ -398,7 +404,7 @@ web_floppy_res_t web_cd_set(const char *path)
             if (f_stat(full, &fi) == FR_OK) return WF_TWIN;
         }
         memcpy(PM_Config->CDRPath, path, dir); PM_Config->CDRPath[dir] = 0;
-        memcpy(PM_Config->CDR.name, name, n);  PM_Config->CDR.name[n] = 0;
+        pm_image_short("0:/CDROM/", PM_Config->CDRPath, name, n, ".iso", ".cue", PM_Config->CDR.name);
         PM_Config->CDR.size = (uint16_t)mb;
     }
     dev_cdr_mount_from_config();
@@ -413,7 +419,7 @@ bool web_cd_name(char *text, size_t size)
 {
     if (!dev_cdr_installed()) return false;
     if (!PM_Config->CDR.name[0]) snprintf(text, size, "no disc");
-      else snprintf(text, size, "%.63s%.13s", PM_Config->CDRPath, PM_Config->CDR.name);
+      else snprintf(text, size, "%.63s%s", PM_Config->CDRPath, pm_image_full("0:/CDROM/", PM_Config->CDRPath, PM_Config->CDR.name));
     return true;
 }
 
@@ -441,7 +447,7 @@ bool web_folder_busy(const char *path)
 }
 
 // Snapshot of C:
-extern char hdd_c_path[100];                      // pm_disk.cpp
+extern char hdd_c_path[PM_IMAGE_PATH];                      // pm_disk.cpp
 
 const char *web_undo_set(const char *what)
 {

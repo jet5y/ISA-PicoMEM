@@ -200,9 +200,10 @@ void dev_ne2000_iow(uint32_t Addr,uint8_t Data) {
 void ne2000_initiate_send() {
     // Hand the frame to the active transport. Backend is e.g. CYW43 WiFi
     // (push-model) or W5500 SPI (pull-model); see ne2000_backend.h.
-    ne2000_backend.send(&nic->mem[nic->tx_page_start * 256 - BX_NE2K_MEMSTART],
-                        (uint16_t)nic->tx_bytes);
-    sleep_us(100 + nic->tx_bytes);   // 1 us/byte + 100 us safety
+    // The frame is copied when send() returns : CR.tx_packet tells the PC that it can write the next one.
+    uint32_t start = nic->tx_page_start * 256, len = nic->tx_bytes;
+    if (len != 0 && start >= BX_NE2K_MEMSTART && start + len <= BX_NE2K_MEMEND)   // Not after a reset of the card
+        ne2000_backend.send(&nic->mem[start - BX_NE2K_MEMSTART], (uint16_t)len);
     ne2000_tx_done(nic);
 }
 
@@ -695,8 +696,9 @@ void ne2000_write(uint16_t address, uint8_t value, void *p) {
                         ne2000->ISR.pkt_tx = 1;                        
                 } else if (value & 0x04) {
                         // start-tx and no loopback
-                        //ne2000->pending_tx=1;
-                        //ne2000->CR.tx_packet=1;                                               
+                        // Busy until ne2000_tx_done : Without it the driver writes the next frame over this one
+                        ne2000->CR.tx_packet = 1;
+                        __dmb();
                         multicore_fifo_push_blocking(FIFO_NE2K_SEND);  // Send a command to the Core 1  
                 } // end transmit-start branch
 
@@ -1144,6 +1146,8 @@ void ne2000_tx_done(void *p) {
    ne2000->TSR.tx_ok = 1;                        
    bool already = ne2000->ISR.pkt_tx;
    ne2000->ISR.pkt_tx = 1;      // Before the interrupt : the PC can read it immediately
+   __dmb();
+   ne2000->CR.tx_packet = 0;    // After the flag : a driver waiting for the end clears the flag itself
    __dmb();
    if (ne2000->IMR.tx_inte && !already) {
            ne2000_raise_irq(ne2000);

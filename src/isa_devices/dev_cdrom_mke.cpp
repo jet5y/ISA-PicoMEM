@@ -110,13 +110,16 @@ void dev_cdr_update()
 #endif
 }
 
+#include "../pm_libs/pm_names.h"
+
 // Mount (or eject) the image named in PM_Config->CDR. The config stores the
 // basename without extension (the BIOS/screenpad lists strip it); re-try
 // .iso then .cue. The actual file open runs async in cdrom_tasks().
 // Called after config apply and from CMD_CD_Mount (hot swap).
 void dev_cdr_mount_from_config()
 {
-  char fname[14+4+1];
+  static char path[PM_IMAGE_PATH];     // With the real name of the image, if it is a long one
+  char fname[PM_NAME_LONG+4+1];
   if (!dev_cdrom_mke.active) {
     PM_INFO("[CDR] Mount skipped: dev_cdrom_mke.active=0\n");
     return;
@@ -130,10 +133,12 @@ void dev_cdr_mount_from_config()
      cdman_unload_image(&cdrom);
      return;
     }
-  snprintf(fname,sizeof(fname),"%s.iso",PM_Config->CDR.name);
+  pm_image_path(path,sizeof path,"0:/CDROM/",PM_Config->CDRPath,PM_Config->CDR.name,".iso",".cue");
+  const char *name=strrchr(path,'/')+1;
+  snprintf(fname,sizeof(fname),"%s.iso",name);
   if (cdman_load_image_named(&cdrom,fname)!=0)
     {
-     snprintf(fname,sizeof(fname),"%s.cue",PM_Config->CDR.name);
+     snprintf(fname,sizeof(fname),"%s.cue",name);
      if (cdman_load_image_named(&cdrom,fname)!=0)
        {
         PM_ERROR("[CDR] Image not found in 0:/CDROM: %s\n",PM_Config->CDR.name);

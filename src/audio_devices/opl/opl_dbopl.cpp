@@ -96,6 +96,9 @@ unsigned int OPL_Pico_PortRead(opl_port_t port)
 
 void OPL_Pico_WriteRegister(unsigned int reg_num, unsigned int value)
 {
+    // The second set of registers goes to the first one while the OPL3 mode is off, as on the chip. Not 0x105 itself.
+    if ((reg_num & 0x100) && !dbopl3.opl3Active && (reg_num != OPL_REG_NEW)) reg_num &= 0xFF;
+
     switch (reg_num)
     {
         case OPL_REG_TIMER1:
@@ -135,6 +138,54 @@ void OPL_Pico_WriteRegister(unsigned int reg_num, unsigned int value)
     }
 }
 
+// Analog output stage and chip accuracy fixes : from PicoMemBlaster, by HitoriSensei (GitHub)
+// ---------------------------------------------------------------------------
+// Analog output stage
+// ---------------------------------------------------------------------------
+// The DAC holds each sample, an RC low-pass filters it and a coupling capacitor removes the DC.
+// OPL_FILTER selects the RC cutoff measured on real cards by DOSBox Staging : 0 none (SB16),
+// 1 SB 1.x / 2.0 (12kHz), 2 SB Pro (8kHz).
+#ifndef OPL_FILTER
+#define OPL_FILTER 1
+#endif
+// 1 pole and 1 zero fitted to the RC and the sample-and-hold at 49716Hz
+
+#if OPL_FILTER == 1
+static constexpr int32_t OPL_LPF_G = 19476, OPL_LPF_GB = 6163, OPL_LPF_P = 7128;    // Q15
+#elif OPL_FILTER == 2
+static constexpr int32_t OPL_LPF_G = 15773, OPL_LPF_GB = 5321, OPL_LPF_P = 11674;   // Q15
+#endif
+
+typedef struct {
+    int32_t x1;     // Previous input (clipped chip output)
+    int32_t dc;     // DC blocker state, Q8
+    int32_t lp_x1;  // Low-pass previous input
+    int32_t lp_y1;  // Low-pass previous output
+} opl_analog_t;
+
+static opl_analog_t opl_analog[2];  // Left, Right
+
+static inline int32_t opl_clip16(int32_t v)
+{
+    return v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+}
+
+static inline int32_t opl_analog_step(opl_analog_t *a, int32_t chip)
+{
+    int32_t x = opl_clip16(chip);                   // 16-bit chip output (DAC input)
+#if OPL_FILTER
+    a->dc += ((x - a->x1) << 8) - (a->dc >> 11);    // Coupling capacitor, y = x - x1 + (1 - 2^-11) y1
+    a->x1 = x;
+    x = a->dc >> 8;
+    int32_t y = (OPL_LPF_G * x + OPL_LPF_GB * a->lp_x1 + OPL_LPF_P * a->lp_y1 + (1 << 14)) >> 15;
+    a->lp_x1 = x;
+    a->lp_y1 = y;
+    return y;
+#else
+    return x;
+#endif
+}
+
 // Mono interface — kept for compatibility with non-ymfm OPL backends.
 // Returns the average of L+R so mono output is at the same level as stereo.
 void OPL_Pico_simple16(int16_t *buffer, uint32_t nsamples)
@@ -160,7 +211,7 @@ void OPL_Pico_stereo16(int16_t  *buffer, uint32_t nsamples)
      * the int32 sum to ±32767 so the bus clips cleanly instead of wrapping. */
     for (uint32_t i = 0; i < nsamples*2; i++)
     {
-      int32_t sum = (int32_t)buffer[i] + b[i];
+      int32_t sum = (int32_t)buffer[i] + opl_analog_step(&opl_analog[i & 1], b[i]);
       int32_t sat;
       asm("ssat %0, #16, %1" : "=r"(sat) : "r"(sum));
       buffer[i] = (int16_t)sat;

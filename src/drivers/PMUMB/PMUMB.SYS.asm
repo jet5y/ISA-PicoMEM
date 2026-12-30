@@ -504,10 +504,26 @@ AutoList:
 		pop		bx
 		pop		bp
 		cmp		cx, PMPARAM_OFFS		; Unknown PicoMEM BIOS
-		jne		SHORT .End
+		je		SHORT .Known
+		jmp		.End
+.Known:
 		mov		si, PMMAP_OFFS+48		; C000
 		mov		dx, 0C000h
 .Next:
+		mov		cx, 400h				; Size of a block
+		mov		ax, es					; 8K after the PicoMEM BIOS (24K), if it is used as RAM
+		add		ax, 400h
+		cmp		ax, dx
+		jne		SHORT .Block
+		cmp		BYTE [es:PMMAP_OFFS-1], 1	; PMCFG_BiosUMB
+		jne		SHORT .Block
+		inc		si
+		mov		ch, 2
+		add		dx, 200h
+		call	IsRam
+		jne		SHORT .Skip
+		jmp		SHORT .Add
+.Block:
 		mov		al, [es:si]
 		inc		si
 		cmp		al, 1					; Fast RAM
@@ -517,20 +533,21 @@ AutoList:
 .Ram:
 		call	IsRam					; The map is what was asked, the PicoMEM may have less
 		jne		SHORT .Skip
+.Add:
 		cmp		bx, bp
 		je		SHORT .New
 		mov		ax, [cs:bx-4]			; Follows the previous one ?
 		add		ax, [cs:bx-2]
 		cmp		ax, dx
 		jne		SHORT .New
-		add		WORD [cs:bx-2], 400h
+		add		[cs:bx-2], cx
 		jmp		SHORT .Skip
 .New:
 		mov		[cs:bx], dx
-		mov		WORD [cs:bx+2], 400h
+		mov		[cs:bx+2], cx
 		add		bx, 4
 .Skip:
-		add		dx, 400h
+		add		dx, cx
 		cmp		dx, 0F000h
 		jne		SHORT .Next
 
@@ -557,28 +574,37 @@ AutoList:
 		pop		es
 		ret
 
-; Test the first and last word of the 16K at segment DX (Their content is kept). ZF=1 if it is RAM
+; Test the first and last word of the CX paragraphs at segment DX (Their content is kept). ZF=1 if it is RAM
 IsRam:
 		push	ds
 		push	si
 		push	di
+		push	bx
 		mov		ds, dx
+		mov		bx, cx
+		shl		bx, 1
+		shl		bx, 1
+		shl		bx, 1
+		shl		bx, 1
+		dec		bx
+		dec		bx
 		mov		si, [0]
-		mov		di, [3FFEh]
+		mov		di, [bx]
 		mov		WORD [0], 55AAh
-		mov		WORD [3FFEh], 0C33Ch
+		mov		WORD [bx], 0C33Ch
 		cmp		WORD [0], 55AAh
 		jne		SHORT .End
-		cmp		WORD [3FFEh], 0C33Ch
+		cmp		WORD [bx], 0C33Ch
 		jne		SHORT .End
 		mov		WORD [0], 0AA55h
-		mov		WORD [3FFEh], 3CC3h
+		mov		WORD [bx], 3CC3h
 		cmp		WORD [0], 0AA55h
 		jne		SHORT .End
-		cmp		WORD [3FFEh], 3CC3h
+		cmp		WORD [bx], 3CC3h
 .End:
 		mov		[0], si					; Does not change the flags
-		mov		[3FFEh], di
+		mov		[bx], di
+		pop		bx
 		pop		di
 		pop		si
 		pop		ds

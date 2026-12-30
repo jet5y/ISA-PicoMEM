@@ -509,6 +509,8 @@ PCC_Do_PrintRectangle:
 		MOV [RW_DX],AL
 		MOV AL,[PCCR_Param+3]
 		MOV [RW_DY],AL
+		MOV BL,[PCC_TextAttr]
+		MOV word [RW_Text],0	; No title
 		CALL BIOS_PrintRectangle
 		mov_ds_cs			  ; Restore DS
         JMP PCC_Completed

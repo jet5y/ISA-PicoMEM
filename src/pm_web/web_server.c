@@ -262,7 +262,7 @@ static void build_head(web_conn_t *c)
     }
     if (part >= P_DRIVES && part < P_CD) {   // A: B: C: D:
         const uint8_t i = (uint8_t)(part - P_DRIVES);
-        static char disk[128];
+        static char disk[160];
         const uint8_t d = i & 1;
         bool used = true;
         if (i < 2) { web_floppy_name(d, disk, sizeof disk); used = strcmp(disk, "no image") != 0; }
@@ -651,7 +651,7 @@ static void start_make(web_conn_t *c, const char *part)
     char *end;
     unsigned long mb = strtoul(part, &end, 10);
     if (*part < '0' || *part > '9' || *end || mb < WEB_BLANK_MIN || mb > WEB_BLANK_MAX) { reply_error(c, "400 Bad Request", "", "The size must be from 17 to 2047 MB"); return; }
-    if (!web_hdd_new_ok(c->path)) { reply_error(c, "400 Bad Request", "", "This name can't be used: 13 characters maximum before .IMG"); return; }
+    if (!web_hdd_new_ok(c->path)) { reply_error(c, "400 Bad Request", "", "This name can't be used: 48 characters maximum before .IMG"); return; }
     if (up_owner) { reply_error(c, "503 Service Unavailable", "", "Another file is being added, try again later"); return; }
     FRESULT fr = FR_NOT_READY;
     if (PM_EnableSD()) {
@@ -713,7 +713,7 @@ static void start_copy(web_conn_t *c, const char *new_name, bool grow)
     if (!c->has_len || (grow ? c->left < 9 : c->left != UP_MAP)) { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
     strcpy(copy_to, full);
     strcpy(strrchr(copy_to, '/') + 1, new_name);
-    if (grow && !web_hdd_new_ok(copy_to + 2)) { reply_error(c, "400 Bad Request", "", "This name can't be used: 13 characters maximum before .IMG"); return; }
+    if (grow && !web_hdd_new_ok(copy_to + 2)) { reply_error(c, "400 Bad Request", "", "This name can't be used: 48 characters maximum before .IMG"); return; }
     FRESULT fr = FR_NOT_READY;
     const char *no = NULL;
     if (PM_EnableSD()) {
@@ -955,7 +955,7 @@ static void change_cd(web_conn_t *c)
     static const struct { const char *status, *text; } t[] = {
         [WF_OK]        = { "200 OK", "Done" },
         [WF_NOT_FOUND] = { "404 Not Found", "File not found" },
-        [WF_NAME]      = { "400 Bad Request", "Not possible with this name or folder: 13 characters maximum before .ISO or .CUE" },
+        [WF_NAME]      = { "400 Bad Request", "Not possible with this name or folder: 48 characters maximum before .ISO or .CUE" },
         [WF_BUSY]      = { "409 Conflict", "The CD drive is off: turn it on in Settings, then restart the PC" },
         [WF_TWIN]      = { "409 Conflict", "There is an .ISO file with the same name: rename one of them" },
         [WF_SD]        = { "503 Service Unavailable", "SD card error" },
@@ -986,7 +986,7 @@ static void change_floppy(web_conn_t *c, uint8_t drive)
     static const struct { const char *status, *text; } t[] = {
         [WF_OK]          = { "200 OK", "Done" },
         [WF_NOT_FOUND]   = { "404 Not Found", "File not found" },
-        [WF_NAME]        = { "400 Bad Request", "Not possible with this name or folder: 13 characters maximum before .IMG" },
+        [WF_NAME]        = { "400 Bad Request", "Not possible with this name or folder: 48 characters maximum before .IMG" },
         [WF_SIZE]        = { "400 Bad Request", "This is not the size of a floppy image" },
         [WF_OTHER_DRIVE] = { "409 Conflict", "This image is already in the other drive" },
         [WF_BUSY]        = { "409 Conflict", "Drive A: is used by the CD-ROM boot" },
@@ -1005,7 +1005,7 @@ static void change_disk(web_conn_t *c, uint8_t disk)
     static const struct { const char *status, *text; } t[] = {
         [WF_OK]          = { "200 OK", "Done" },
         [WF_NOT_FOUND]   = { "404 Not Found", "File not found" },
-        [WF_NAME]        = { "400 Bad Request", "Not possible with this name or folder: 13 characters maximum before .IMG" },
+        [WF_NAME]        = { "400 Bad Request", "Not possible with this name or folder: 48 characters maximum before .IMG" },
         [WF_SIZE]        = { "400 Bad Request", "This is not the size of a hard disk image" },
         [WF_OTHER_DRIVE] = { "409 Conflict", "This image is already chosen for another disk" },
         [WF_BUSY]        = { "409 Conflict", "Not possible now" },
@@ -1236,6 +1236,7 @@ static void start_response(web_conn_t *c)
         reply_error(c, "200 OK", "", t);
         return;
     }
+    if (op == 'q' && q[2] == 's') { static char t[160]; pm_soundcfg_state(t, sizeof t); reply_error(c, "200 OK", "", t); return; }
     if (op == 'q') { static char rep[3400]; web_report(rep, sizeof rep); reply_error(c, "200 OK", "", rep); return; }
     if (op == 'f') { start_file(c, full); return; }
     FRESULT fr = FR_NOT_READY;

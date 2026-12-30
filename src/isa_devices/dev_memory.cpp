@@ -28,6 +28,8 @@ If not, see <https://www.gnu.org/licenses/>.
 #include "dev_picomem_io.h"
 #include "pm_board.h"       // PicoMEM Board Definitions (GPIO, PSRAM...)
 
+#include <string.h>
+
 volatile uint16_t PM_BIOSADDRESS=0;
 
 uint8_t rom_nb=0;  // Number of ROM loaded
@@ -128,6 +130,91 @@ switch(MEM_Type)
 return 0;
 }
 
+// ** Map RAM in the 8Kb left free after the PicoMEM BIOS **
+// The BIOS use 16Kb of ROM + 8Kb of RAM (BIOS variables and Disk buffer), but the BIOS
+// Memory MAP (16Kb granularity) reserve 2 full blocks, so 8Kb are lost :
+//   BIOS @C800 > ROM C8000-CBFFF, RAM CC000-CDFFF, Free CE000-CFFFF
+//   BIOS @D000 > ROM D0000-D3FFF, RAM D4000-D5FFF, Free D6000-D7FFF
+// The ISA bus code already use 8Kb blocks (MEM_Type_T / MEM_Index_T), so this 8Kb can be emulated.
+// Written by fondow (PicoMEM Discord). Enabled in the Memory page of the setup. Must be called after the RAM/PSRAM/EMS install.
+// Return the Memory type used (MEM_RAM or MEM_PSRAM), MEM_NULL if nothing done.
+uint8_t dev_memory_fill_bios_hole()
+{
+ if (PM_Config->BiosUMB!=1 || (PM_BIOSADDRESS==0)) return MEM_NULL;
+
+ uint32_t hole=((uint32_t)PM_BIOSADDRESS<<4)+0x6000;            // First byte after the BIOS RAM
+
+ if ((hole&0x3FFF)!=0x2000) return MEM_NULL;                      // The BIOS RAM must end in the middle of a 16Kb block
+ if (hole>=0xF0000) return MEM_NULL;                              // Never in the System BIOS segment
+ if (GetMEMType(hole-MEM_BlockSize)!=MEM_DISK) return MEM_NULL;   // The previous 8Kb must be the PicoMEM BIOS RAM
+ if (GetMEMType(hole)!=MEM_NULL)                                  // Already used (EMS, ROM...)
+    {
+     PM_INFO("BIOS hole @%x already used (%d)\n",hole,GetMEMType(hole));
+     return MEM_NULL;
+    }
+
+ uint8_t mtype=MEM_NULL;
+
+#if MAX_PMRAM>0
+ // 1- Pico internal RAM ("Fast RAM", no Wait State)
+ //    PMRAM is a linear window : PC @ RAM_InitialAddress -> PM_Memory[0], size MAX_PMRAM*16Kb
+ //    RAM_Offset_Table[MEM_RAM] and RAM_InitialAddress must stay coherent (Used by the Disk code)
+ const uint32_t pm_size=16*1024*MAX_PMRAM;
+ uint32_t ram_max=0;                                              // End of the PC range emulated with PMRAM
+ for (uint32_t a=0;a<1024*1024;a+=MEM_BlockSize)
+     if (GetMEMType(a)==MEM_RAM) ram_max=a+MEM_BlockSize;
+
+ if (ram_max==0)                                                  // No PMRAM used : Start the window at the hole
+    {
+     RAM_InitialAddress=hole;
+     RAM_Offset_Table[MEM_RAM]=&PM_Memory[-hole];
+     mtype=MEM_RAM;
+    }
+ else if ((hole>=RAM_InitialAddress)&&((hole+MEM_BlockSize)<=(RAM_InitialAddress+pm_size)))
+    {
+     mtype=MEM_RAM;                                               // Already inside the PMRAM window
+    }
+ else if ((hole<RAM_InitialAddress)&&(BV_TdyRAM==0)&&(BV_PC_Model==0)&&((ram_max-hole)<=pm_size))
+    {                                                             // Move the window down by 8Kb (Done before the boot,
+     RAM_InitialAddress=hole;                                     // the emulated RAM content does not matter yet)
+     RAM_Offset_Table[MEM_RAM]=&PM_Memory[-hole];
+     mtype=MEM_RAM;
+    }
+#endif
+
+ // 2- PSRAM (Wait State), if the PMRAM can't be used
+ if ((mtype==MEM_NULL)&&(BV_PSRAMInit!=0)&&(BV_PSRAMInit<INIT_SKIPPED))   // BV_PSRAMInit : PSRAM size in Mb or error code
+    {
+#if USE_RP2350_PSRAM
+     RAM_Offset_Table[MEM_PSRAM]=(uint8_t *) (PSRAM_RAM_START);   // PSRAM is mapped 1:1 with the PC address
+     mtype=MEM_PSRAM;
+#elif USE_SPI_PSRAM
+     BV_SPIPSRAM=1;                                               // Tell that SPI PSRAM is used
+     BV_Int13hCLI=1;                                              // Block interrupt during Int13h
+     mtype=MEM_PSRAM;
+#endif
+    }
+
+ if (mtype==MEM_NULL)
+    {
+     PM_INFO("BIOS hole @%x : No RAM available\n",hole);
+     return MEM_NULL;
+    }
+
+ // Clear the 8Kb before mapping it : an old 55AA must never be seen as an option ROM
+ // (Not done for the SPI PSRAM : Core 1 may use the SPI bus at the same time)
+ if (mtype==MEM_RAM) memset((void *) &RAM_Offset_Table[MEM_RAM][hole],0,MEM_BlockSize);
+#if USE_RP2350_PSRAM
+ else memset((void *) &RAM_Offset_Table[MEM_PSRAM][hole],0,MEM_BlockSize);
+#endif
+
+ SetMEMType(hole,mtype,1);                                        // 1 block of 8Kb
+ SetMEMIndex(hole,mtype,1);
+
+ PM_INFO("BIOS hole @%x : 8Kb of %s\n",hole,(mtype==MEM_RAM) ? "PMRAM" : "PSRAM");
+ return mtype;
+}
+
 // Install all the RAM defined in the Memory MAP
 void dev_memory_install_all()
 {
@@ -145,6 +232,9 @@ void dev_memory_install_all()
   dev_memory_install(MEM_RAM,0);
   dev_memory_install(MEM_DISK,0);
   dev_memory_install(MEM_PSRAM,0);
+
+  // 4- Add the 8Kb left free after the PicoMEM BIOS RAM
+  dev_memory_fill_bios_hole();
 
 #if PM_PRINTF
   PM_INFO("Mem Type: ");

@@ -172,7 +172,9 @@ HDD3_Attribute DB 0
 PMCFG_ID       DB 0xAA         ;Should be 0xAA
 PMCFG_VERSION  DB 1            ;Version of the PicoMEM configuration (Should be the same as the current firmware)
 PMCFG_MKE_Port DW 0            ;
-PMCFG_Spare1   DB 32 DUP (0)   ;[112]
+PMCFG_Spare1   DB 31 DUP (0)
+PMCFG_BiosUMB  DB 0            ; RAM in the 8Kb after the BIOS RAM. PMUMB.SYS reads it
+                 ;[112]
 PMCFG_PM_MMAP  DB 64 DUP (0)   ;[176]  PicoMEM Memory MAP (What the Pico should do )
 PMCFG_EMS_Port DB 1
 PMCFG_EMS_Addr DB 1

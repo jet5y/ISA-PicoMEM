@@ -27,6 +27,7 @@ __force_inline void dev_gus_disable_mix() {
 }
 
 extern uint8_t dev_gus_set_irq_dma(uint8_t irq,uint8_t dma);
+extern uint8_t dev_gus_irq;
 extern uint8_t dev_gus_install(uint16_t baseport);
 extern void dev_gus_remove();
 extern bool dev_gus_installed();

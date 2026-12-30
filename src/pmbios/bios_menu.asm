@@ -44,59 +44,24 @@ BIOS_MainScreen_TopBott DB 0,0,BL_LB,0,80,' '
   DB 0,23,BL_LB,0,80*2,' '
   DB 0xFF,0xFF
 
-BIOS_TopBar DB 1,0,BL_LB,1,'V0.9',0
-%if PM_VERSION=2
-            DB 28,0,BL_LB,1,'PicoMEM 2 Setup Utility',0
-%else
-            DB 30,0,BL_LB,1,'PicoMEM Setup Utility',0
-%endif
-
-			DB 69,0,BL_LB,1,'By FreddyV',0,0xFF,0xFF
+; The other texts of the pages are drawn by the PicoMEM (Display_Page_Pico) : pm_libs/pm_bios_text.cpp
+; Same positions there and here
+BT_MAIN     EQU 6   ; Blocks : 0-5 title and page
+BT_NO_PSRAM EQU 7
+BT_NO_EMS   EQU 8
+BT_NO_SD    EQU 9
+BT_SAVE     EQU 10  ; "Save the configuration?"
+BT_UNDO     EQU 11  ; Nothing to draw : the configuration is again as it was when BT_MAIN was drawn
+BT_TITLE    EQU 16  ; 16-21 title, not selected
 
 Ch_Change_Drive_XY  EQU 256*2+2
 
-BIOS_TopMenu:
-BIOS_Menu0   DB 3,1,G_B,1,'Main ',0						 
-BIOS_Menu1   DB 11,1,G_B,1,'Memory ',0
-BIOS_Menu2   DB 21,1,G_B,1,'Disk ',0
-BIOS_Menu3   DB 29,1,G_B,1,'Audio ',0
-BIOS_Menu4   DB 38,1,G_B,1,'Other ',0
-BIOS_Menu5   DB 46,1,G_B,1,'Tools ',0
-			 DB 0xFF,0xFF
-
-BIOS_BotKey  DB 2,23,W_LB,1,'Esc',0
-             DB 14,23,W_LB,1,25,24,0
-			 DB 32,23,W_LB,1,'Enter',0
-			 DB 14,24,W_LB,1,27,26,0
-			 DB 0xFF,0xFF
-
-BIOS_BotText DB 7,23,BL_LB,1,'Exit',0
-             DB 18,23,BL_LB,1,'Select Item',0
-             DB 38,23,BL_LB,1,'Change Value',0
-             DB 18,24,BL_LB,1,'Select Menu',0
-;             DB 39,24,BL_LB,1,'Select Sub-Menu',0		
-			 DB 0xFF,0xFF			 
 
 ;*****************************************
 ;**** Sub Menu 0 Definitions (Main)   ****
 ;*****************************************
 BIOS_SubMenu0 DB 3,4,BK_G,1,'BIOS Build: ',__DATE__,' ',__TIME__,0
-;			  DB 3,6,BL_G,1,'System CPU:',0
-              DB 3,6,BL_G,1,'System Memory:',0
-              DB 22,6,BL_G,1,'- Floppy Drives:',0			  
-              DB 41,6,BL_G,1,'- Hard Disks:',0
-              DB 3,7,BL_G,1,'PicoMEM IRQ:',0
-
-              DB 3,9,BK_G,1,'- PicoMEM Base Settings -',0
-			  
-              DB 3,11,BL_G,1,'Fast Boot: ',0
-			  DB 3,21,BL_G,1,'PicoMEM Firmware and DOC: https://github.com/FreddyVRetro/ISA-PicoMEM',0
-											   
               DB 0xFF,0xFF
-
-BIOS_Sub0_Braket DB 15,11,1,3   ; Fast Boot
-										 
-				 DB 0xFF,0xFF
 
 BIOS_Sub0_Coord  DB 14,11	
 						 
@@ -116,24 +81,6 @@ BIOS_Sub0Data   DW PMCFG_FastBoot
 ;*****************************************
 ;**** Sub Menu 1 Definitions (Memory) ****
 ;*****************************************
-BIOS_SubMenu1 DB 3,9,BL_G,1,'Quick setup:',0
-              DB 3,11,BL_G,1,'Fast RAM, up to     KB',0
-              DB 3,12,BL_G,1,'Slower RAM (PSRAM)',0
-              DB 3,13,BL_G,1,'Skip video area A000-BFFF',0
-              DB 3,14,BL_G,1,'Allow more than 640 KB',0
-              DB 3,15,BL_G,1,'EMS port',0
-              DB 3,16,BL_G,1,'EMS address',0
-
-              DB 3,18,BK_G,1,'In DOS, upper memory needs PMUMB.SYS and EMS needs PMEMM.EXE',0
-              DB 3,20,BK_G,1,'Map, 16 KB each:  PC      S:System RAM  V:Video     R:ROM  -:Free',0
-              DB 21,21,BK_G,1,'PicoMEM M:Fast RAM    P:Slower RAM  E:EMS  B:BIOS',0
-              DB 0xFF,0xFF
-
-BIOS_Sub1_Braket DB 30,9,1,18   ; Quick setup
-                 DB 30,11,4,3   ; PM / PSRAM / Video / More than 640
-                 DB 30,15,2,4   ; EMS Port / Addr
-				 DB 0xFF,0xFF
-
 BIOS_Sub1_Coord DB 29,9
                 DB 29,11
                 DB 29,12
@@ -141,8 +88,9 @@ BIOS_Sub1_Coord DB 29,9
                 DB 29,14
                 DB 29,15
                 DB 29,16
+                DB 29,17
 
-BIOS_SubMenu1_Nb EQU 6  ; Nb of Sub menu we can select -1
+BIOS_SubMenu1_Nb EQU 7  ; Nb of Sub menu we can select -1
 
 ; Quick setup : Bit 0: PMRAM, Bit 1: PSRAM, Bit 2: EMS
 PRESET_NB    EQU 5
@@ -183,76 +131,24 @@ PMRAM_XY        EQU 256*11+31
 PSRAM_XY        EQU 256*12+31
 IgnoreVideo_XY  EQU 256*13+31
 MaxConv_XY		EQU 256*14+31
+BiosUMB_XY		EQU 256*17+31
 ROMList_XY      EQU 256*8+46
 ROMListRect_XY  EQU 256*7+44
 ROM0_Menuindex  EQU 6
 
-BIOS_SelectSub1 DW SEL_Preset,SEL_OnOff_PMRAM,SEL_OnOff_PSRAM,SEL_OnOff_Mem,SEL_OnOff_Mem,SEL_EMSPort,SEL_EMSAddr ;,SEL_ROMImages,SEL_ROMImages
-BIOS_Sub1Data   DW 0,PMCFG_PMRAM_Ext,PMCFG_PSRAM_Ext,PMCFG_IgnoreAB,PMCFG_Max_Conv,0,0 ;,PMCFG_ROM0Size,PMCFG_ROM1Size
+BIOS_SelectSub1 DW SEL_Preset,SEL_OnOff_PMRAM,SEL_OnOff_PSRAM,SEL_OnOff_Mem,SEL_OnOff_Mem,SEL_EMSPort,SEL_EMSAddr,SEL_BiosUMB ;,SEL_ROMImages,SEL_ROMImages
+BIOS_Sub1Data   DW 0,PMCFG_PMRAM_Ext,PMCFG_PSRAM_Ext,PMCFG_IgnoreAB,PMCFG_Max_Conv,0,0,PMCFG_BiosUMB ;,PMCFG_ROM0Size,PMCFG_ROM1Size
 
 T_Y	EQU 3
 
-MEM_RectangleXY  EQU 256*T_Y+6      ; 256*Y+X
-MEM_SegXY        EQU 256*(T_Y+1)+8  ; 256*Y+X
 MEM_DisplayXY    EQU 256*(T_Y+2)+7  ; 256*Y+X
 
-BIOS_Sub1_MemtableText DB 23,T_Y,BL_G,1,'Conventional',0
-              DB 50,T_Y,BL_G,1,'Video',0
-              DB 60,T_Y,BL_G,1,'ROM/EMS',0
-              DB 0xFF,0xFF
-
-BIOS_PSROff   DB 3,17,R_G,1,'PSRAM not working: No slower RAM and no EMS',0
-			  DB 0xFF,0xFF
-
-BIOS_NoEMSSeg DB 3,17,R_G,1,'EMS not possible: Segments D000 and E000 are both in use',0
-			  DB 0xFF,0xFF
 
 ;*****************************************
 ; **** Sub Menu 2 Definitions (Disk)  ****
 ;*****************************************
-BIOS_SubMenu2 DB 3,4,BL_G,1,'Floppy Drive A:',0
-              DB 3,5,BL_G,1,'Floppy Drive B:',0
-			  DB 3,7,BL_G,1,'HD Drive 0:',0
-			  DB 3,8,BL_G,1,'HD Drive 1:',0
-			  DB 3,9,BL_G,1,'HD Drive 2:',0
-			  DB 3,10,BL_G,1,'HD Drive 3:',0
-%if PM_VERSION=2
-			  DB 3,12,BL_G,1,'CD-ROM:',0
-              DB 3,13,BL_G,1,'MKE CD Port:',0
-%endif
-			  DB 3,15,BL_G,1,'PicoMEM Boot Code:',0
-
-			  DB 3,16,BL_G,1,'New Disk Image:',0
-			  DB 20,16,BK_G,1,'Select',0
-
-			  DB 30,15,BK_G,1,'- Set Off for XTIDE/Disk BIOS',0
-
-%if PM_VERSION=2
-			  DB 3,20,BK_G,1,'Floppy, Disk and CD-ROM Images : Under FLOPPY, HDD and CDROM Folders',0
-			  DB 3,21,BK_G,1,'Images files name must be <13 character',0
-%else
-			  DB 3,20,BK_G,1,'Floppy and Disk Images : Under FLOPPY and HDD Folders',0
-			  DB 3,21,BK_G,1,'Images files name must be <13 character',0
-%endif
-
-			  DB 0xFF,0xFF
-
-BIOS_uSDError DB 20,18,R_G,1,'Warning: SD not present or error',0
-			  DB 0xFF,0xFF
-
 BOOT_HDD_List DB 4,0,1,2,3
 
-; Description of the Brakets to display
-BIOS_Sub2_Braket DB 20,4,2,20   ; Floppy Drive A/B
-                 DB 20,7,4,20   ; HDD 0-3
-%if PM_VERSION=2
-				 DB 20,12,1,20  ; CD-ROM
-                 DB 20,13,1,3   ; MKE CD Port
-%endif
-				 DB 23,15,1,3
-				 DB 0xFF,0xFF
-
-; Coordinates for the Sub Menu 2 items (To display the ">")
 BIOS_Sub2_Coord  DB 19,4   ; Floppy Drive A
                  DB 19,5   ; Floppy Drive B
 				 DB 19,7   ; HD Drive 0
@@ -309,38 +205,7 @@ BIOS_Sub2Data   DW PMCFG_FDD0Size,PMCFG_FDD1Size,PMCFG_HDD0Size,PMCFG_HDD1Size,P
 ;*********************************************
 ;**** Sub Menu 3 Definitions (Audio)   ****
 ;*********************************************
-BIOS_SubMenu3 DB 2,4,BK_G,1,'All Sound Cards',0
-			  DB 3,6,BL_G,1,'At start:',0
-
-			  DB 2,8,BK_G,1,'Sound Cards',0
-              DB 3,10,BL_G,1,'Adlib:',0
-              DB 3,11,BL_G,1,'CMS  :',0
-              DB 3,12,BL_G,1,'Tandy:',0
-			  DB 3,13,BL_G,1,'Mindscape:',0
-%if PM_VERSION=2
-			  DB 3,20,BL_G,1,'Covox/Sound Blaster/GUS/GM : Use PMINIT',0
-%else
-			  DB 3,20,BL_G,1,'Covox/Sound Blaster : Use PMINIT',0
-%endif			  
-
-			  DB 30,10,BK_G,1,'- Port 388h',0
-			  DB 30,13,BK_G,1,'- May conflict with XTIDE and NE2000',0
-
-
-;			  DB 40,5,BK_G,1,'- XTIDE Default port is 300h',0
-;			  DB 40,10,BK_G,1,'- PC Joystick is on Port 201h',0			  
-;			  DB 40,12,BK_G,1,'- SD/RAM Speed not implemented',0
-
-              DB 0xFF,0xFF
-
 BIOS_SubMenu3_Nb EQU 4  ; Nb of Sub menu we can select -1
-
-BIOS_Sub3_Braket DB 14,6,1,4
-				 DB 14,10,1,3
-				 DB 14,11,1,3				 
-				 DB 14,12,1,3				 
-				 DB 14,13,1,3				 
-				 DB 0xFF,0xFF
 
 BIOS_Sub3_Coord  DB 13,6
                  DB 13,10
@@ -368,58 +233,6 @@ BIOS_Sub3Data   DW PMCFG_AudioOut,PMCFG_Adlib,PMCFG_CMSPort,PMCFG_TDYPort,PMCFG_
 ;*********************************************
 ;**** Sub Menu 4 Definitions (Other)   ****
 ;*********************************************
-BIOS_SubMenu4 DB 2,4,BK_G,1,'Wifi: ',0
-              DB 2,6,BK_G,1,'NE2000 (network)',0
-			  DB 3,7,BL_G,1,'Port :',0              
-			  DB 3,8,BL_G,1,'IRQ  :',0
-											
-																  
-														
-							
-
-			  DB 2,10,BK_G,1,'Other',0
-              DB 3,11,BL_G,1,'USB Host :',0
-              DB 3,12,BL_G,1,'USB Joystick  :',0
-              DB 3,13,BL_G,1,'MM58167AN RTC :',0
-%if PM_VERSION=2
-              DB 3,14,BL_G,1,'Bluetooth     :',0
-              DB 40,14,BK_G,1,'- May freeze at startup. Power off',0
-              DB 42,15,BK_G,1,'and on after a change',0
-%endif
-			  
-;              DB 3,14,BL_G,1,'SD  Speed (MHz) :',0
-;              DB 3,15,BL_G,1,'RAM Speed (MHz) :',0
-
-			  DB 40,7,BK_G,1,'- XTIDE Default port is 300h',0
-			  DB 40,12,BK_G,1,'- PC Joystick is on Port 201h',0			  
-			  DB 40,13,BK_G,1,'- Port 2C0, SixPakPlus V1',0
-;			  DB 40,14,BK_G,1,'- SD/RAM Speed not implemented',0
-							   
-
-              DB 0xFF,0xFF
-						  
-						  
-						  
-
-;PORT 0300-031F - NE2000 compatible Ethernet adapters
-; Range:	may be placed at 0300h, 0320h, 0340h, or 0360h
-;PORT 0320-0323 - XT HDC 1   (Hard Disk Controller)
-;PORT 0330-0331 - MPU-401 MIDI UART
-; Range: alternate address at PORT 0300h or PORT 0330h, occasionally at PORT 0320h
-;PORT 0340-0357 - RTC (1st Real Time Clock for XT)
-;Range:	alternate at 0240-0257
-;PORT 0340-034F - Gravis Ultra Sound by Advanced Gravis
-;Range: The I/O address range is dipswitch selectable from:
-;      0200-020F and 0300-030F
-;	   0210-021F and 0310-031F
-;	   0220-022F and 0320-032F
-;	   0230-023F and 0330-033F
-;	   0240-024F and 0340-034F
-;	   0250-025F and 0350-035F
-;	   0260-026F and 0360-036F
-;	   0270-027F and 0370-037F
-
-; ! NE2000 Port range is 32 address !
 Wifi_IRQList    DB 3,3,5,7;  ;9,10
 NE2000_PortList DW 6,0,0x300,0x320,0x340,0x360,0x380
 
@@ -432,18 +245,6 @@ BIOS_SubMenu4_Nb EQU 5 ; Nb of Sub menu we can select -1
 BIOS_SubMenu4_Nb EQU 4 ; Nb of Sub menu we can select -1
 %endif
 											  
-BIOS_Sub4_Braket DB 11,7,1,4
-                 DB 11,8,1,3
-				 DB 15,11,1,3
-				 DB 20,12,1,3				 
-				 DB 20,13,1,3
-%if PM_VERSION=2
-				 DB 20,14,1,3
-%endif
-;				 DB 22,14,1,3
-;				 DB 22,15,1,3
-				 DB 0xFF,0xFF
-
 BIOS_Sub4_Coord  DB 10,7
 										   
 											  
@@ -478,14 +279,6 @@ BIOS_Sub4Data   DW 0,0,PMCFG_EnableUSB,PMCFG_EnableJOY,PMCFG_RTC,PMCFG_EnableBT 
 ;**** Sub Menu 5 Definitions (Other)      ****
 ;*********************************************
 
-BIOS_SubMenu5 DB 2,4,BK_G,1,'PicoMEM Infos',0
-              DB 2,5,BK_G,1,'Devices Infos',0
-              DB 2,6,BK_G,1,'ROM/RAM Dump',0              
-			  DB 2,7,BK_G,1,'Memory Test',0
-			  DB 2,8,BK_G,1,'Extra 1',0
-			  DB 2,9,BK_G,1,'Extra 2',0			  			  
-			  DB 0xFF,0xFF
-
 BIOS_Sub5_Coord  DB 1,4
                  DB 1,5
                  DB 1,6
@@ -494,7 +287,7 @@ BIOS_Sub5_Coord  DB 1,4
                  DB 1,9
 
 
-BIOS_SubMenu5_Nb EQU 2  ; Nb of Sub menu we can select -1  2 : without Memory test/Extra 1 2
+BIOS_SubMenu5_Nb EQU 3  ; Nb of Sub menu we can select -1  2 : without Memory test/Extra 1 2
 BIOS_SelectSub5  DW SEL_FROM_PICO,SEL_FROM_PICO,SEL_FROM_PICO,SEL_FROM_PICO,SEL_FROM_PICO,SEL_FROM_PICO
 BIOS_Sub5Data    DW 0,0,0,0,0,0
 
@@ -503,8 +296,20 @@ BIOS_Sub5Data    DW 0,0,0,0,0,0
 ;*******************************
 													  
 Menu_Max       EQU 5
-MenuTopList    DW BIOS_Menu0,BIOS_Menu1,BIOS_Menu2,BIOS_Menu3,BIOS_Menu4,BIOS_Menu5
-SubMenuDisplay DW Display_Sub0,Display_Sub1,Display_Sub2,Display_Sub3,Display_Sub4,Display_Sub5
+; Variables and code of each page : Number of items-1, Cursor positions, Selection code, Data, Display of the values
+SubMenu_Table:
+  DB BIOS_SubMenu0_Nb
+  DW BIOS_Sub0_Coord,BIOS_SelectSub0,BIOS_Sub0Data,Display_Sub0
+  DB BIOS_SubMenu1_Nb
+  DW BIOS_Sub1_Coord,BIOS_SelectSub1,BIOS_Sub1Data,Display_Sub1
+  DB BIOS_SubMenu2_Nb
+  DW BIOS_Sub2_Coord,BIOS_SelectSub2,BIOS_Sub2Data,Display_Sub2
+  DB BIOS_SubMenu3_Nb
+  DW BIOS_Sub3_Coord,BIOS_SelectSub3,BIOS_Sub3Data,Display_Sub3
+  DB BIOS_SubMenu4_Nb
+  DW BIOS_Sub4_Coord,BIOS_SelectSub4,BIOS_Sub4Data,Display_Sub4
+  DB BIOS_SubMenu5_Nb
+  DW BIOS_Sub5_Coord,BIOS_SelectSub5,BIOS_Sub5Data,Display_Sub5
 
 D_Any   EQU 0
 S_YesNo Equ 1
@@ -638,11 +443,8 @@ BIOS_PrintMainScreen:
 	MOV BL,BK_G ; Black on Grey
 	CALL BIOS_PrintRectangle
 
-    MOV SI,BIOS_TopBar
-    CALL BIOS_PrintScreenBloc
-    CALL BIOS_PrintScreenBloc
-    CALL BIOS_PrintScreenBloc
-    CALL BIOS_PrintScreenBloc
+    MOV BL,BT_MAIN
+    CALL Display_Page_Pico
 
     MOV byte [Menu_Current],0
 	CALL Display_Menu
@@ -730,7 +532,30 @@ M_TestKey3:
 
 	CMP AL,KeyEsc
 	JNE TestKeyEnd
+	CMP byte CS:[Conf_Changed],0
+	JE Menu_Quit
+	MOV BL,BT_SAVE
+	CALL Display_Page_Pico
+Save_WaitKey:
+	CALL BIOS_Keypressed
+	JZ Save_WaitKey
+	MOV BL,7
+	CALL BIOS_ReadKey
+	CMP AL,KeyEsc
+	JE Save_Back
+	OR AL,20h			  ; Lower case
+	CMP AL,'y'
+	JE Menu_Quit		  ; The configuration is always saved after the setup (PM_FinalConfig)
+	CMP AL,'n'
+	JNE Save_WaitKey
+	MOV BL,BT_UNDO
+	CALL Display_Page_Pico
+	CALL MEM_Init		  ; The memory map is computed from the configuration
+Menu_Quit:
     RET  ; Quit
+Save_Back:
+	CALL Clean_Menu
+	JMP Do_ChangeMenu
 TestKeyEnd:
 
 ; DEBUG : Print Key    
@@ -797,26 +622,37 @@ Do_ChangeSubMenu:
 ; Display_Menu : Display the current Menu (Top Text and Sub Menu)
 ; Change the selected menu backgroud color to Blue
 Display_Menu:
-; Change the Top Menu background color
-	MOV BL,byte [Menu_Current]
-	XOR BH,BH
-	SHL BX,1
-    PUSH BX
-	MOV SI,word [MenuTopList+BX]
-	MOV BL,BL_G
-	CALL BIOS_PrintTextCol
-	POP BX
 
-;Display the sub Menu text	
-	CALL [SubMenuDisplay+BX]
+	MOV BL,byte [Menu_Current]
+	CALL Display_Page_Pico         ; Title and texts of the page
+
+	MOV AL,byte [Menu_Current]     ; Variables of the page
+	MOV AH,9
+	MUL AH
+	MOV SI,SubMenu_Table
+	ADD SI,AX
+	XOR AL,AL
+	MOV byte [SubMenu_Current],AL
+	LODSB
+	MOV byte [SubMenu_Nb],AL
+	LODSW
+	MOV word [SubMenu_Coord],AX
+	LODSW
+	MOV word [SubMenu_Select],AX
+	LODSW
+	MOV word [SubMenu_Data],AX
+	CALL [SI]                      ; Display the values
 	CALL Display_SubMenuCursor
-	
+
 	RET ; Display_Menu End
 
 ; Ask the pico to display the main page and the menus
 ; BL: Menu number :
+; BL : Block, see BT_MAIN. Destroys all the registers except DS
 Display_Page_Pico:
+	CALL PM_WaitCMDEnd		  ; Check if previous command ended
     MOV AH,CMD_BIOS_DRAW_MENU
+Display_Pico_Cmd:
 	CALL PM_SendCMD           ; Do the Menu Draw command
 	MOV byte CS:[BV_PCCMD_SOURCE],3	
 	CALL BIOS_DoPCCMD         ; The PicoMEM Will send commands to the BIOS (Copy data Block, return)
@@ -828,11 +664,8 @@ Display_Page_Pico:
 Clean_Menu:
 ; Change the Top Menu background color
 	MOV BL,byte [Menu_Current]
-	XOR BH,BH
-	SHL BX,1
-	MOV SI,word [MenuTopList+BX]
-	MOV BL,G_B ; Attribute
-	CALL BIOS_PrintTextCol
+	ADD BL,BT_TITLE
+	CALL Display_Page_Pico
 
     MOV DX,256*3+1
     MOV AX,76
@@ -869,9 +702,6 @@ Display_Sub0:
     MOV SI,BIOS_SubMenu0
     CALL BIOS_PrintScreenBloc
 
-    MOV SI,BIOS_Sub0_Braket
-	MOV BL,BK_G ; Black on Grey
-    CALL Draw_Brackets
 
 ; Print the Memory Size
     MOV DX,MemSize_XY ;256*5+20 ; Y*256+X
@@ -904,15 +734,8 @@ Display_Sub0:
 	
 	CALL Disp_FastBootOnOff
     
-	CALL Disp_Sub0_Values	; Wifi IRQ
 			  
 
-; Initialize the Sub Menu variables
-	MOV Byte [SubMenu_Current],0
-	MOV Byte [SubMenu_Nb],BIOS_SubMenu0_Nb
-	MOV Word [SubMenu_Coord],BIOS_Sub0_Coord
-	MOV Word [SubMenu_Select],BIOS_SelectSub0	
-	MOV Word [SubMenu_Data],BIOS_Sub0Data	
 	
 	RET ;Display_Sub0 End
 
@@ -971,18 +794,9 @@ Disp_FastBootOnOff:
 
 	RET ; Disp_FastBootOnOff End	
 
-Disp_Sub0_Values:
-
-	RET
-
 ; ******* Sub menu 1 Display (Memory) *********
 Display_Sub1:   ; Memory Menu
-    MOV SI,BIOS_SubMenu1
-    CALL BIOS_PrintScreenBloc
 
-    MOV SI,BIOS_Sub1_Braket
-	MOV BL,BK_G ; Black on Grey
-    CALL Draw_Brackets
 
 ; Display ROM Names
 
@@ -998,54 +812,6 @@ Display_Sub1:   ; Memory Menu
     CALL Disp_RAMOnOff
 ;	CALL Disp_ROMNames
 
-	MOV DX,MEM_RectangleXY  ; X Y
-	MOV word [RW_XY],MEM_RectangleXY
-    MOV byte [RW_DX],65
-    MOV byte [RW_DY],2	
-	MOV word [RW_Text],0	
-	MOV BL,BK_G ; Black on Grey
-	CALL BIOS_PrintRectangle
-	
-; Display the segment number in the Rectangle	
-    XOR AL,AL
-	MOV DX,MEM_SegXY
-	MOV CX,16
-Display_Seg_Numbers:
-    PUSH CX
-	CALL BIOS_SetCursorPosDX
-	PUSH AX
-	CALL BIOS_PrintAL_Hex
-	POP AX
-	INC AL
-	ADD DL,2
-    POP CX	
-    CMP CX,7
-    JNE DisplaySegNb_NoSpace
-; Insert one space
-    INC DL
-DisplaySegNb_NoSpace:
-	LOOP Display_Seg_Numbers
-
-; Vertical line between conventionnal and video memory
-    MOV DX,MEM_RectangleXY+41
-	MOV BL,BK_G ; Black on Grey
-	MOV AL,194
-    CALL BIOS_Printcharxy	
-    INC DH
-	MOV AL,179
-    CALL BIOS_Printcharxy	
-    INC DH
-	MOV AL,179
-    CALL BIOS_Printcharxy
-    INC DH
-	MOV AL,193
-    CALL BIOS_Printcharxy
-
-; Display Aditionnal text
-    MOV SI,BIOS_Sub1_MemtableText
-    CALL BIOS_PrintScreenBloc
-	
-;	CALL BIOS_SetCursorPos
 ; Display the PicoMEM Memory MAP
     MOV SI,PMCFG_PM_MMAP
 	MOV AX,MEM_DisplayXY	
@@ -1054,24 +820,18 @@ DisplaySegNb_NoSpace:
 ; Display the EMS/PSRAM Not Present ?
     CMP byte CS:[BV_PSRAMInit],0F0h	; Does nothing if the PSRAM is not enabled/working
 	JB Display_Sub1_PSRAMPresent
-	MOV SI,BIOS_PSROff
+	MOV BL,BT_NO_PSRAM
 	JMP Display_Sub1_DisplayMEMError
 Display_Sub1_PSRAMPresent:
 
 ; Display Segment D/E not available ?
     CMP byte CS:[EMS_Possible],1	; Does nothing if D and E Segment not available
 	JE Display_Sub1_EMSPossible
-	MOV SI,BIOS_NoEMSSeg
+	MOV BL,BT_NO_EMS
 Display_Sub1_DisplayMEMError:
-    CALL BIOS_PrintScreenBloc
+    CALL Display_Page_Pico
 Display_Sub1_EMSPossible:
 
-; Initialize the Sub Menu variables
-	MOV Byte [SubMenu_Current],0
-	MOV Byte [SubMenu_Nb],BIOS_SubMenu1_Nb	
-	MOV Word [SubMenu_Coord],BIOS_Sub1_Coord
-	MOV Word [SubMenu_Select],BIOS_SelectSub1
-	MOV Word [SubMenu_Data],BIOS_Sub1Data
 	RET ;Display_Sub1 End
 
 Disp_RAMOnOff:
@@ -1096,6 +856,10 @@ Disp_RAMOnOff_PSRAMOk:
 	MOV DX,MaxConv_XY
 	MOV AL,CS:[PMCFG_Max_Conv]
 	CALL DISPLAY_OnOff_xy	
+
+	MOV DX,BiosUMB_XY
+	MOV AL,CS:[PMCFG_BiosUMB]
+	CALL DISPLAY_OnOff_xy
 
 ; Name of the quick setup
 	MOV DX,Preset_XY
@@ -1129,6 +893,14 @@ Count_Upper_Add:
 Count_Upper_Next:
 	INC SI
 	LOOP Count_Upper
+	CMP byte [PMCFG_BiosUMB],1
+	JNE Count_Upper_End
+	PUSH AX
+	CALL BiosUMB_Possible
+	POP AX
+	JNZ Count_Upper_End
+	ADD AX,8
+Count_Upper_End:
 	MOV BL,W_B
 	CALL BIOS_PrintAX_Dec
 	MOV SI,STR_TotUpper
@@ -1237,12 +1009,7 @@ Disp_ROMAddr:
 
 ; ******* Sub menu 2 Display (Disk) *********
 Display_Sub2: ; Disk Menu
-    MOV SI,BIOS_SubMenu2
-    CALL BIOS_PrintScreenBloc
 
-	MOV BL,BK_G ; Black on Grey
-    MOV SI,BIOS_Sub2_Braket
-    CALL Draw_Brackets
 
 	CALL Disp_FDDNames
     CALL Disp_HDDNames
@@ -1254,17 +1021,11 @@ Display_Sub2: ; Disk Menu
 
     CMP byte CS:[BV_SDInit],0
 	JE Display_Sub2_SDPresent
-	MOV SI,BIOS_uSDError
-    CALL BIOS_PrintScreenBloc
+	MOV BL,BT_NO_SD
+    CALL Display_Page_Pico
 Display_Sub2_SDPresent:
 
 	
-; Initialize the Sub Menu variables
-	MOV Byte [SubMenu_Current],0
-	MOV Byte [SubMenu_Nb],BIOS_SubMenu2_Nb	
-	MOV Word [SubMenu_Coord],BIOS_Sub2_Coord	
-	MOV Word [SubMenu_Select],BIOS_SelectSub2
-	MOV Word [SubMenu_Data],BIOS_Sub2Data
 	RET ;Display_Sub2 End
 
 Disp_FDDNames:
@@ -1302,23 +1063,12 @@ Disp_Sub2_DiskOnOff:
 
 ; ******* Sub menu 3 Display (Audio) *********
 Display_Sub3:
-    MOV SI,BIOS_SubMenu3
-    CALL BIOS_PrintScreenBloc
 	
-	MOV BL,BK_G ; Black on Grey
-    MOV SI,BIOS_Sub3_Braket
-    CALL Draw_Brackets
 
 	CALL Disp_Sub3OnOff
 
 	CALL Disp_Sub3Ports
 	
-; Initialize the Sub Menu variables
-	MOV Byte [SubMenu_Current],0
-	MOV Byte [SubMenu_Nb],BIOS_SubMenu3_Nb
-	MOV Word [SubMenu_Coord],BIOS_Sub3_Coord
-	MOV Word [SubMenu_Select],BIOS_SelectSub3
-	MOV Word [SubMenu_Data],BIOS_Sub3Data
 	RET	;Display_Sub3 End
 
 Disp_Sub3OnOff:
@@ -1367,43 +1117,22 @@ Disp_NetInfo:
 
 ; ******* Sub menu 4 Display (Other) *********
 Display_Sub4:
-    MOV SI,BIOS_SubMenu4
-    CALL BIOS_PrintScreenBloc
 	
-	MOV BL,BK_G ; Black on Grey
-    MOV SI,BIOS_Sub4_Braket
-    CALL Draw_Brackets
 
 	CALL Disp_Sub4OnOff
 ;	CALL Disp_Sub4Speed
 	CALL Disp_Sub4Wifi
 	
-; Initialize the Sub Menu variables
-	MOV Byte [SubMenu_Current],0
-	MOV Byte [SubMenu_Nb],BIOS_SubMenu4_Nb	
-	MOV Word [SubMenu_Coord],BIOS_Sub4_Coord
-	MOV Word [SubMenu_Select],BIOS_SelectSub4
-	MOV Word [SubMenu_Data],BIOS_Sub4Data	
 	RET	;Display_Sub4 End
 	
 Display_Sub5:
-    MOV SI,BIOS_SubMenu5
-    CALL BIOS_PrintScreenBloc
 	
 ;	MOV BL,BK_G ; Black on Grey
-;  MOV SI,BIOS_Sub4_Braket
-;  CALL Draw_Brackets
 
 ;	CALL Disp_Sub4OnOff
 ;	CALL Disp_Sub4Speed
 ;	CALL Disp_Sub4Wifi
 
-; Initialize the Sub Menu variables
-	MOV Byte [SubMenu_Current],0
-	MOV Byte [SubMenu_Nb],BIOS_SubMenu5_Nb	
-	MOV Word [SubMenu_Coord],BIOS_Sub5_Coord
-	MOV Word [SubMenu_Select],BIOS_SelectSub5
-	MOV Word [SubMenu_Data],BIOS_Sub5Data
 	RET	;Display_Sub4 End
 
 Disp_Sub4OnOff:
@@ -1525,6 +1254,26 @@ SEL_OnOff_Main:
 SEL_OnOff_PMRAM:
 	CMP byte CS:[BV_TdyRAM],0	; Don't allow to change PMRAM activation it Tandy Conv RAM emulation is On
 	JE SEL_OnOff_Mem
+	RET
+
+; 8KB after the BIOS (16KB of ROM and 8KB of RAM) : only if they are in the same 16KB block as this RAM
+SEL_BiosUMB:
+	CALL BiosUMB_Possible
+	JZ SEL_OnOff_Mem
+	RET
+
+; ZF=1 if possible. Same rules as dev_memory_fill_bios_hole. Destroys AX
+BiosUMB_Possible:
+	MOV AX,CS
+	TEST AX,03FFh
+	JNZ BiosUMB_End
+	CMP AH,0ECh				; Below F000
+	JB BiosUMB_Yes
+	OR AL,1
+	RET
+BiosUMB_Yes:
+	CMP AL,AL
+BiosUMB_End:
 	RET
 
 SEL_OnOff_PSRAM:
@@ -2092,11 +1841,7 @@ SEL_FROM_PICO:
     MOV BH,CS:[Menu_Current]
     MOV BL,CS:[SubMenu_Current]
     MOV AH,CMD_BIOS_MENU
-	CALL PM_SendCMD           ; Execute sub menu selections from the pico (applications)
-	MOV byte CS:[BV_PCCMD_SOURCE],3	
-	CALL BIOS_DoPCCMD         ; The PicoMEM Will send commands to the BIOS (Copy data Block, return)
-	MOV byte CS:[BV_PCCMD_SOURCE],0	
-	RET
+	JMP Display_Pico_Cmd      ; Execute sub menu selections from the pico (applications)
 
 STR_DiskSize   DB 32,13,BL_G,1,'New Disk Size (MB):',0
 STR_DiskName   DB 32,14,BL_G,1,'Disk Name:',0
@@ -2829,44 +2574,7 @@ Clean_RectangleLoop:
     POP CX
 	LOOP Clean_RectangleLoop
 	RET
-	
-; DS:SI The Bracket list
-Draw_Brackets:
 
-; Display the Brackets [] for a sub menu
-Draw_NextBracketBlock:    
-	LODSW    ; Load the Coordinate
-	CMP AX,0FFFFh
-	JNE Continue_Draw_Brackets
-    RET 
-Continue_Draw_Brackets:
-    MOV DX,AX
-	DEC DH
-	LODSB
-	MOV byte [PM_I],AL
-	
-Draw_Br_Loop:
-	INC DH      ; Next Row
-    PUSH DX
-	MOV AL,5Bh  ; First Char '['
-	CALL BIOS_Printcharxy
-
-	INC DL       ; Next Column
-	MOV AH,02h   ; GotoXY (DH DL)
-	INT 10h
-	MOV CL,[SI]  ; CL, Nb of Space
-	MOV AX,0920h ; Space ' '
-    INT 10h	
-	ADD DL,CL    ; End of the line
-	
-	MOV AL,5Dh   ; Last Char ']'
-	CALL BIOS_Printcharxy	
-	
-    POP DX
-	DEC byte [PM_I] ; Nb of Row
-	JNZ Draw_Br_Loop
-	INC SI
-	JMP Draw_NextBracketBlock
 
 ; Display an Address List
 ; DX : 256*Y+X

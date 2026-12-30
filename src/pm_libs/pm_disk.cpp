@@ -34,6 +34,7 @@ If not, see <https://www.gnu.org/licenses/>.
 #include "../pm_debug.h"
 #include "../pm_gvars.h"
 #include "pm_defines.h"
+#include "pm_names.h"
 #include "../pm_libs/pm_disk.h"   // for PC_DB_Start
 
 #include "pmdev.h"        // PicoMEM ressources (PSDAM, SD, USB) code
@@ -320,7 +321,7 @@ uint8_t pm_mountfddimage(char *diskfilename, uint8_t fddnumber)
   // path comes here (Ctrl+Shift+F2/F3, front panel, screenpad, boot). Remounting
   // the same image is not a change: CMD_FDD_Mount always remounts both slots.
   // The boot mount is cancelled by CMD_HDD_Mount.
-  static char last_image[2][96];
+  static char last_image[2][PM_IMAGE_PATH];
   if (fddnumber < 2 && strncmp(last_image[fddnumber], diskfilename, sizeof last_image[0] - 1))
      {
       strncpy(last_image[fddnumber], diskfilename, sizeof last_image[0] - 1);
@@ -334,7 +335,7 @@ uint8_t pm_mountfddimage(char *diskfilename, uint8_t fddnumber)
  // input : FDD number (0 or 1)
  void pm_disk_mount_fdd(uint8_t fdd_nb)
  {
-   char imgpath[64+30];
+   static char imgpath[PM_IMAGE_PATH];
 
    f_close(&FDDfile[fdd_nb]); // Close the Floppy file
 
@@ -347,7 +348,8 @@ uint8_t pm_mountfddimage(char *diskfilename, uint8_t fddnumber)
            {
             if (strcmp(PM_Config->FDD[fdd_nb].name,""))
                {
-                sprintf(imgpath, "0:/FLOPPY/%s%s.img",PM_Config->FDDPath[fdd_nb], PM_Config->FDD[fdd_nb].name);
+                pm_image_path(imgpath, sizeof imgpath-4, "0:/FLOPPY/", PM_Config->FDDPath[fdd_nb], PM_Config->FDD[fdd_nb].name, ".img", NULL);
+                strcat(imgpath,".img");
                  
                 PM_INFO("FDD%d: %s\n",fdd_nb,imgpath);
                
@@ -455,7 +457,7 @@ static void hdd_fast_seek(uint8_t n, Bit32u *small_table)
 
 #if PM_WEB
 #include "pm_undo.h"
-char hdd_c_path[100];            // Image used as first disk, with its real extension
+char hdd_c_path[PM_IMAGE_PATH];            // Image used as first disk, with its real extension
 #endif
 
 // * Mount disks for Int13h
@@ -984,6 +986,33 @@ uint8_t pm_disk_in_use(uint8_t dev,const FSizeName_t *list,uint8_t count)
 
 // Build a list of images
 // dtype: 0,Floppy 1,HDD 2 ROM, 3,CD-ROM
+// Put an image in the list, "name" is without the extension. A long name is shortened (pm_names.h)
+static void add_image(FSizeName_t *list,uint8_t nb,const char *name,uint16_t len,uint16_t size)
+{
+  static uint16_t hash[256],brief[256];   // Of the complete names, and of their short names
+  static bool     is_long[256];
+  if (len>PM_NAME_LONG)
+     { // File name size error
+      memcpy(list[nb].name,name,13);
+      list[nb].name[13]=0;
+      list[nb].size=0xFFFF;
+      return;
+     }
+  list[nb].size=size;
+  pm_name_short(name,len,false,list[nb].name);
+  is_long[nb]=len>PM_NAME_SHORT;
+  hash[nb]=pm_name_hash(name,len);
+  brief[nb]=pm_name_hash(list[nb].name,strlen(list[nb].name));
+  bool same=false;
+  for (int i=0;i<nb;i++)     // Several images with the same short name : use the other form for all of them
+     if (list[i].size<0xFFFE && brief[i]==brief[nb] && (is_long[i] || is_long[nb]))
+        {
+         same=true;
+         if (is_long[i]) snprintf(list[i].name+8,6,"~%04X",hash[i]);
+        }
+  if (same && is_long[nb]) snprintf(list[nb].name+8,6,"~%04X",hash[nb]);
+}
+
 uint8_t ListImages(uint8_t dtype,uint8_t *ImageNb, FSizeName_t *DiskListPrt)
   {
     uint8_t imagecnt;
@@ -1177,18 +1206,7 @@ scan_loop:
          }
 
         if (validimg) {
-        uint16_t fnamelength=strlen(fno.fname);
-        if (fnamelength>17)     // 17 is 13 + 4 for extension
-           {
-            fno.fname[13]=0;    // Filename size error
-            DSKLIST[imagecnt].size=0xFFFF;
-           } 
-           else 
-           {
-            fno.fname[fnamelength-4]=0;  // Remove extension
-            DSKLIST[imagecnt].size=IMGSize;           
-           }
-        strcpy(DSKLIST[imagecnt].name,fno.fname);
+        add_image(DSKLIST,imagecnt,fno.fname,strlen(fno.fname)-4,IMGSize);
         
         if (imagecnt++==MAX_DISKIMAGES) return MAX_DISKIMAGES;  // Increment the number of Disk image, no more than 100
         }  // if (validimg)
@@ -1207,18 +1225,7 @@ scan_loop:
         if ((IMGSize<2) || (IMGSize>4096)) validimg = false;   
 
         if (validimg) {
-        uint16_t fnamelength=strlen(fno.fname);
-         if (fnamelength>17)     // 17 is 13 + 4 for extension
-           {
-            fno.fname[13]=0;    // Filename size error
-            DSKLIST[imagecnt].size=0xFFFF;
-           } 
-           else 
-           {
-            fno.fname[fnamelength-4]=0;  // Remove extension
-            DSKLIST[imagecnt].size=IMGSize;           
-           }
-         strcpy(DSKLIST[imagecnt].name,fno.fname);
+        add_image(DSKLIST,imagecnt,fno.fname,strlen(fno.fname)-4,IMGSize);
         
          if (imagecnt++==MAX_DISKIMAGES) return MAX_DISKIMAGES;  // Increment the number of Disk image, no more than 100
          }  // if (validimg)
@@ -1520,6 +1527,7 @@ f_close(&cfg);
 
 // Those values are cleared before loading config.txt and autodetect after init ends
 PM_Config->PREBOOT=false;    // Clear the preboot parameter.
+if (PM_Config->BiosUMB>1) PM_Config->BiosUMB=0;
 PM_Config->BIOSBOOT=false;   // Clear the preboot parameter.
 BV_IRQ=0;                    // Reset BV_IRQ to force another autodetect
 BV_TdyRAM=0;

@@ -24,6 +24,7 @@ typedef enum { SC_OK = 0, SC_BAD, SC_IRQ_PM, SC_IRQ_NET, SC_START, SC_SD, SC_POR
 // For the page, always with the Covox, then AdLib, CMS, Tandy and Mindscape : "s-220-5-1-1-0-0-1-0-2c0-0"
 bool pm_soundcfg_parse(const char *text, pm_soundcfg_t *s);
 void pm_soundcfg_text(char *text, size_t size);     // Saved settings
+void pm_soundcfg_state(char *text, size_t size);    // What is running now
 bool pm_soundcfg_enabled(void);                     // false : Sound Off in the BIOS menu
 
 void pm_soundcfg_load(void);                        // The SD must be enabled
