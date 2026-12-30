@@ -278,6 +278,7 @@ STR_STATUS     DB 'Status : ',0
 ;%include "bioscall.asm"
 %include "pm_hw.asm"
 %include "bios_text.asm"
+%include "bios_paint.asm"
 %include "bios_kb.asm"
 %include "bios_disk.asm"
 %include "pm_mem.asm"
@@ -2244,6 +2245,7 @@ Do_PM_BootStrap:
 	JE Int19h_FDD_First
 
     printstr_w STR_PressA_B
+	CALL Paint_Screen
 	
 	MOV CX,1
     CMP byte CS:[PMCFG_FastBoot],1
@@ -2558,6 +2560,7 @@ POST_Skip_PC_Config_Detect:
 
     PICOPOST 0x64
     printstr_w STR_PressS
+	CALL Paint_Screen			; Only colours
 
 	MOV CX,2
     CMP byte CS:[PMCFG_FastBoot],1
@@ -2604,6 +2607,7 @@ BIOS_Final_Init:
 
     CALL PM_InstallIRQ13		; Mount the Disks and Install the IRQ 13h
 	CALL Display_DisksList
+	CALL Paint_Screen
 
     PICOPOST 0x4F
 	RET

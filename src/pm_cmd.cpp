@@ -846,6 +846,8 @@ static bool pm_sbtest_log()
 
 #if PM_WEB
 #include "pm_libs/pm_undo.h"
+#include "pm_libs/pm_edit.h"
+extern char hdd_c_path[];   // pm_disk.cpp
 #include "pm_web/web_screen.h"
 static bool undo_pc_waits;       // CMD_HDD_Mount ends when the disk is back to its snapshot
 #endif
@@ -2177,6 +2179,8 @@ watchdog_disable();
        undo_pc_waits=true;
        break;                    // Not ready : The BIOS waits, without time limit
       }
+     // CONFIG.SYS and AUTOEXEC.BAT changed by the web page. Not with a snapshot : It wins, the changes wait for the next start
+     if (PM_EnableSD() && PM_Config->HDD_Attribute[0]==0x80) pm_edit_apply(&HDDfile[0],hdd_c_path);
 #endif
      PM_PICO_EnablePSRAM();  // Re enable the PSRAM for the Memory emulation   
      PM_Status=STAT_READY;
@@ -2513,7 +2517,7 @@ static void pm_mouse_to_pc(void)
     if ((time_us_32()-sent_us)<100000) return;
     // Not taken for a long time (Interrupts disabled) : Ask again, the values are still there
     sent_us=time_us_32();
-    if (requested) { bus_pm_irq_raise(IRQ_R_MOUSE,1,false); return; }
+    if (requested) { bus_pm_irq_raise(IRQ_R_MOUSE,1,true); return; }   // true : A new signal, the first one can be lost
     // The bit of the BIOS was left by an interrupt never completed : Go on
    }
   int8_t x,y; uint8_t b;

@@ -25,12 +25,13 @@ static inline uint8_t sbt_next(uint8_t b) { return (uint8_t)(b * 5 + 17); }
 
 // Recorder : The samples and the DSP commands received from a game
 #define SBR_CMDS 600
+typedef struct { uint32_t us; uint32_t total; uint8_t port, value; } sb_cmd_t;
 typedef struct {
     volatile bool     on;
     uint8_t          *data;
     volatile uint32_t size, count, total, irqs, late, ncmd, extra;
     uint32_t          quiet, start_us;
-    struct { uint32_t us; uint32_t total; uint8_t port, value; } cmd[SBR_CMDS];
+    sb_cmd_t         *cmd;                  // SBR_CMDS, only when it was used
 } sb_rec_t;
 
 static inline void sbr_byte(sb_rec_t *r, uint8_t b)

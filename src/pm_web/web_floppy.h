@@ -40,6 +40,7 @@ int  web_report(char *text, int size);                           // What the PC 
 bool web_cd_name(char *text, size_t size);                      // False if the CD drive is off
 int  web_backup_dirty(int part);                                // Next part to read again, from this one. -1 : None
 const char *web_undo_set(const char *what);                      // "/new", "/back", "/cancel", "/remove". NULL : Ok, or the error. The SD must be enabled
+void web_edit_text(char *text, size_t size);                     // Changes of CONFIG.SYS and AUTOEXEC.BAT, for the page
 void web_undo_text(char *text, size_t size);                     // Snapshot, for the page
 bool web_image_in_use(const FIL *f);                            // Exact, for an open file
 uint32_t web_image_writes(const FIL *f);                        // Changes each time the PC writes to this image

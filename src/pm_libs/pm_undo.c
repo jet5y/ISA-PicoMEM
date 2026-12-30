@@ -6,7 +6,7 @@
 #define IDX_FILE   "0:/" UNDO_IDX_NAME
 #define DAT_FILE   "0:/" UNDO_DAT_NAME
 #define BLOCK      32768u
-#define BUF        8192u
+#define BUF        4096u
 #define MAX_BLOCKS 65536u                    // 2 GB
 #define PER_SECT   64u                       // Index entries in a sector
 #define GROW       (4u * 1024 * 1024)        // Space reserved at once in UNDO_DAT

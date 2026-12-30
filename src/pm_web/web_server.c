@@ -83,7 +83,9 @@ static uint32_t mk_size, mk_done;            // Sectors reserved on the SD, sect
 static uint32_t up_head, up_tail;
 /* Disk image sent without the free space of DOS, or copied on the SD. up_map : areas of BK_AREA to write */
 #define UP_MAP 4096u                         // 2 GB
-static _Alignas(4) uint8_t cp_maps[2][UP_MAP];  // Also the data buffer of the copy to a bigger disk
+static uint8_t (*cp_maps)[UP_MAP];           // 2 maps, only during a copy : the RAM is also needed by the CD images
+                                             // Also the data buffer of the copy to a bigger disk
+#define CP_BYTES (2 * UP_MAP)
 #define up_map  cp_maps[0]
 #define cp_done cp_maps[1]
 static uint32_t up_size, up_pos, up_room;    // Image, position in it, space already reserved. In bytes
@@ -129,6 +131,8 @@ static void up_cancel(void)
         PM_PICO_EnablePSRAM();
         up_open = false;
     }
+    free(cp_maps);
+    cp_maps = NULL;
     up_owner = NULL;
 }
 
@@ -547,8 +551,18 @@ static uint32_t up_next(uint32_t max)
     return n < max ? n : max;
 }
 
+// RAM for the maps. False : refused, c has the answer
+static bool maps_ok(web_conn_t *c)
+{
+    extern bool pm_ram_available(uint32_t size);     // malloc does stop the Pico if there is not enough
+    if (!cp_maps && pm_ram_available(CP_BYTES)) cp_maps = malloc(CP_BYTES);
+    if (!cp_maps) reply_error(c, "503 Service Unavailable", "", "The card has not enough free memory. Eject the CD, then try again");
+    return cp_maps != NULL;
+}
+
 static void start_upload(web_conn_t *c, const char *part)
 {
+    if (up_owner != c)    { reply_error(c, "503 Service Unavailable", "", "Another file is being added, try again later"); return; }   // First : the values below are the ones of the other upload
     up_step = 0;
     if (part[0]) {                           // POST /?v=<path>&o=<size> : the map, then the areas of the map
         char *end;
@@ -556,11 +570,11 @@ static void start_upload(web_conn_t *c, const char *part)
         if (*part < '0' || *part > '9' || *end || !s || s % 512 || s > (uint64_t)UP_MAP * 8 * BK_AREA - 512 || c->left < UP_MAP) {
             reply_error(c, "400 Bad Request", "", "Bad request"); return;
         }
+        if (!maps_ok(c)) return;
         up_step = 1; up_size = (uint32_t)s; up_pos = up_room = 0;
     }
     static FILINFO fi;                       // Too big for the stack
     if (!c->has_len)      { reply_error(c, "411 Length Required", "", "File size missing"); return; }
-    if (up_owner != c)    { reply_error(c, "503 Service Unavailable", "", "Another file is being added, try again later"); return; }
     FRESULT fr = FR_NOT_READY;
     bool big = false;
     if (PM_EnableSD()) {
@@ -714,6 +728,7 @@ static void start_copy(web_conn_t *c, const char *new_name, bool grow)
     strcpy(copy_to, full);
     strcpy(strrchr(copy_to, '/') + 1, new_name);
     if (grow && !web_hdd_new_ok(copy_to + 2)) { reply_error(c, "400 Bad Request", "", "This name can't be used: 48 characters maximum before .IMG"); return; }
+    if (!maps_ok(c)) return;
     FRESULT fr = FR_NOT_READY;
     const char *no = NULL;
     if (PM_EnableSD()) {
@@ -840,7 +855,7 @@ static void do_grow(web_conn_t *c)
         return;
     }
     uint8_t *const buf = cp_maps[0];
-    uint32_t n = gr_left < sizeof cp_maps / 512 ? gr_left : sizeof cp_maps / 512;
+    uint32_t n = gr_left < CP_BYTES / 512 ? gr_left : CP_BYTES / 512;
     if (gr_type == 'D') {
         if (n > UP_BLOCK / 512) n = UP_BLOCK / 512;
         if (!gr_get(buf, n * 512)) goto wait;
@@ -1237,6 +1252,14 @@ static void start_response(web_conn_t *c)
         return;
     }
     if (op == 'q' && q[2] == 's') { static char t[160]; pm_soundcfg_state(t, sizeof t); reply_error(c, "200 OK", "", t); return; }
+    if (op == 'q' && q[2] == 'e') {
+        static char t[160];
+        t[0] = 0;
+        if (PM_EnableSD()) web_edit_text(t, sizeof t);
+        PM_PICO_EnablePSRAM();
+        reply_error(c, "200 OK", "", t);
+        return;
+    }
     if (op == 'q') { static char rep[3400]; web_report(rep, sizeof rep); reply_error(c, "200 OK", "", rep); return; }
     if (op == 'f') { start_file(c, full); return; }
     FRESULT fr = FR_NOT_READY;

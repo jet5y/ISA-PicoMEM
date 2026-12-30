@@ -33,6 +33,7 @@ else()
             ${CMAKE_CURRENT_LIST_DIR}/../pm_web/web_util.c
             ${CMAKE_CURRENT_LIST_DIR}/../pm_web/web_floppy.cpp
             ${CMAKE_CURRENT_LIST_DIR}/../pm_libs/pm_undo.c
+            ${CMAKE_CURRENT_LIST_DIR}/../pm_libs/pm_edit.c
             ${CMAKE_CURRENT_LIST_DIR}/../pm_web/web_screen.cpp
             ${CMAKE_CURRENT_LIST_DIR}/../pm_web/web_blank.c
             ${CMAKE_CURRENT_LIST_DIR}/../pm_web/pm_clock.cpp

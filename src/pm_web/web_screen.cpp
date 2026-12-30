@@ -17,6 +17,7 @@ extern volatile uint8_t PM_Status;
 #define CHUNK     512u                               // The interrupts of the PC wait during the copy : less than 1 ms
 #define BIOS_VARS 0x90u
 #define KEYS      64u
+#define PARAMS    10u                                // Bytes used by our commands
 
 static uint8_t text[SCREEN_MAX];
 static uint8_t info[SCREEN_HEAD];                    // Number, answer, mode, columns, rows, cursor x, y, visible
@@ -24,6 +25,7 @@ static uint32_t size_now, pos;                       // Of the screen being copi
 static uint16_t keys[KEYS];
 static uint32_t k_head, k_tail;
 static bool raised, answered;
+static bool again;                                   // The last request was never taken : its signal can be lost, send a new one
 static uint32_t raised_us, gone_us, next_us, want_ms, answer_ms;
 static uint32_t active_ms;                           // Last key or change of the screen : read more often
 
@@ -109,7 +111,7 @@ static bool type_keys(void)
     return tail == before || write16(0x41C, tail);
 }
 
-static bool serve(void)
+static bool read_screen(void)
 {
     if (!copy(0x400, DP_BIOS, BIOS_VARS)) return false;
     const uint8_t mode = PM_DP_RAM[DP_BIOS + 0x49] & 0x7F, page = PM_DP_RAM[DP_BIOS + 0x62] & 7;
@@ -137,7 +139,18 @@ static bool serve(void)
         info[2] = mode; info[3] = (uint8_t)(size ? cols : 0); info[4] = (uint8_t)(size ? rows : 0);
         info[5] = x; info[6] = y; info[7] = cursor;
     }
-    return end();
+    return true;
+}
+
+// The PC can be reading a text from the parameters area when we interrupt it (list of the disks at start) : give it back unchanged
+static bool serve(void)
+{
+    uint8_t before[PARAMS];
+    for (uint32_t i = 0; i < PARAMS; i++) before[i] = PM_DP_RAM[OFFS_PCCMDPARAM + i];
+    const bool ok = read_screen();
+    for (uint32_t i = 0; i < PARAMS; i++) PM_DP_RAM[OFFS_PCCMDPARAM + i] = before[i];
+    __dmb();
+    return ok && end();
 }
 
 static bool taken(void) { return BV_PCCMD_SOURCE == 2 && PCCR_PCSTATE == PCC_PCS_WAITCMD; }
@@ -159,7 +172,7 @@ void web_screen_poll(void)
     if (raised) {
         if (taken()) {
             answered = serve();
-            raised = false;
+            raised = again = false;
             answer_ms = ms();
             next_us = time_us_32() + (!answered ? 2000000 : pos || k_tail != k_head ? 3000 : ms() - active_ms < 2000 ? 30000 : 150000);
             gone_us = 0;
@@ -168,12 +181,12 @@ void web_screen_poll(void)
         if (SVAR_IRQ->IRR_list[IRQ_R_PCCMD]) gone_us = 0;
         else if (!gone_us) gone_us = now | 1;
         else if ((int32_t)(now - gone_us) > 2000) { raised = false; next_us = now + 5000; return; }    // Refused : the PC uses the PC commands
-        if (now - raised_us > 1000000) { web_screen_command(); next_us = now + 100000; }    // The program does not take interrupts
+        if (now - raised_us > 1000000) { web_screen_command(); again = true; next_us = now + 100000; }    // The program does not take interrupts
         return;
     }
     // Taken after we stopped waiting for it : the PC must not wait for ever. A command of the PC is seen before its own wait
     if (taken() && PM_Status == STAT_READY && !multicore_fifo_rvalid()) { end(); return; }
-    if (!wanted()) { k_tail = k_head; return; }                     // Nobody looks at it
+    if (!wanted()) { k_tail = k_head; next_us = now; return; }      // Nobody looks at it. next_us : more than 35 minutes ago would be the future
     if ((int32_t)(now - next_us) < 0 && !(k_tail != k_head && answered && !pos)) return;
     if (!BV_IRQ || PM_Status != STAT_READY || PCCR_PCSTATE != PCC_PCS_NOTREADY || multicore_fifo_rvalid()) return;
     BV_PCCMD_SOURCE = 0;
@@ -181,7 +194,7 @@ void web_screen_poll(void)
     raised = true;
     raised_us = now;
     gone_us = 0;
-    bus_pm_irq_raise(IRQ_R_PCCMD, 1, false);
+    bus_pm_irq_raise(IRQ_R_PCCMD, 1, again);         // PM_IRR stays 1 after a lost signal : without "again", nothing is sent any more
 }
 
 uint32_t web_screen_head(uint8_t *h)

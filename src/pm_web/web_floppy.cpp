@@ -18,6 +18,7 @@
 #include "../pm_libs/pm_names.h"
 #include "web_samefile.h"
 #include "../pm_libs/pm_undo.h"
+#include "../pm_libs/pm_edit.h"
 
 extern bool INT13_CDFDD_Active(void);              // bios_disk.cpp
 extern "C" bool pm_dfs_file_opened(const FIL *f);     // my_etherdfs/fs.c
@@ -456,6 +457,14 @@ const char *web_undo_set(const char *what)
     if (strcmp(what, "/cancel") == 0) return pm_undo_cancel();
     if (strcmp(what, "/remove") == 0) return pm_undo_remove();
     return "Bad request";
+}
+
+// Waiting changes of CONFIG.SYS and AUTOEXEC.BAT, and the image used as C:
+void web_edit_text(char *text, size_t size)
+{
+    char s[16];
+    pm_edit_text(s, sizeof s);
+    snprintf(text, size, "%s %s", s, mounted(2) && !strncmp(hdd_c_path, "0:", 2) ? hdd_c_path + 2 : "");
 }
 
 void web_undo_text(char *text, size_t size)

@@ -217,7 +217,7 @@ bin_init(const char *filename, int *error)
 {
     // A disc with a lot of files : Refuse it, malloc would stop the Pico
     extern bool pm_ram_available(uint32_t size);
-    if (!pm_ram_available(sizeof(track_file_t) + BIN_FP_SIZE + 4096)) {   // + the list of tracks
+    if (!pm_ram_available(sizeof(track_file_t) + BIN_FP_SIZE + 1536)) {   // + the list of tracks
         *error = 2;
         return NULL;
     }

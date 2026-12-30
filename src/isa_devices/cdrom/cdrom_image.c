@@ -241,6 +241,10 @@ static int
 image_open_abort(cdrom_t *dev)
 {
     cdrom_image_close(dev);
+    if (dev->image != NULL) {       // Not opened completely : ops is not set, the tracks already read must be freed
+        cdi_close((cd_img_t *) dev->image);
+        dev->image = NULL;
+    }
     // printf("wipes ops in image open abort");
     dev->ops           = NULL;
     dev->host_drive    = 0;

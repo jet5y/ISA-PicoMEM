@@ -32,6 +32,7 @@ uint32_t PM_DMA_SendTime;
 #include "sbdsp.h"
 #include "sb_test.h"
 #include "sb_filter.h"
+#include "sb_dac.h"
 #include <stdlib.h>
 #include <unistd.h>
 extern "C" char __HeapLimit;
@@ -852,6 +853,7 @@ void sbdsp_process(void) {
             if(sbdsp.dav_dsp) {
                 if(sbdsp.current_command_index==1) {
                     sbdsp.cur_sample8=sbdsp.inbox;
+                    sb_dac_write(sbdsp.inbox);
                     sbdsp.dav_dsp=0;
                     sbdsp.current_command=0;
                 }
@@ -1386,6 +1388,7 @@ static __force_inline int32_t sbf_out(uint32_t pos)     // pos : 0 to 65535, bet
 
 void __not_in_flash_func(sbdsp_updatebuffer)(int16_t* buff,uint32_t samples)
 {
+  sb_dac_render(buff,samples,sbt.mute);
   if (sb_old_playback) { sbdsp_updatebuffer_old(buff,samples); return; }
   if (sbdsp.dma_stereo) return;
 
@@ -1451,9 +1454,9 @@ void sbdsp_test_cmd(uint8_t &l,uint8_t &h)
       if (!sbr.data)
         {                               // A malloc that fails stops the Pico : Check before, and keep 24 KB
           uint32_t room=(uint32_t)&__HeapLimit-(uint32_t)sbrk(0);
-          uint32_t size=room<44*1024 ? 0 : room-24*1024;
+          uint32_t size=room<44*1024+sizeof(sb_cmd_t)*SBR_CMDS ? 0 : room-24*1024-sizeof(sb_cmd_t)*SBR_CMDS;
           if (size>80*1024) size=80*1024;
-          if (size) { sbr.data=(uint8_t *)malloc(size); sbr.size=size; }
+          if (size) { sbr.cmd=(sb_cmd_t *)malloc(sizeof(sb_cmd_t)*SBR_CMDS); sbr.data=(uint8_t *)malloc(size); sbr.size=size; }
         }
       if (!sbr.data) { l=1; break; }
       sbr.count=sbr.total=sbr.irqs=sbr.late=sbr.ncmd=sbr.quiet=sbr.extra=0;

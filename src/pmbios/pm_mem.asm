@@ -575,6 +575,8 @@ MEM_Init_NoPMRAM:
 ; 4- Fill all the free 16Kb zone with PSRAM emulated RAM
 	CMP byte [PMCFG_PSRAM_Ext],0
 	JE MEM_Init_NoPSRAM
+	CMP byte [BV_PSRAMInit],0F0h	; PSRAM not enabled/working : no RAM there
+	JAE MEM_Init_NoPSRAM
 	
 MEM_FillPSRAM_Loop:
     PUSH SI
