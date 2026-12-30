@@ -16,6 +16,7 @@
 #include <stddef.h>
 #include "web_floppy.h"
 #include "web_samefile.h"
+#include "../pm_libs/pm_undo.h"
 
 extern bool INT13_CDFDD_Active(void);              // bios_disk.cpp
 extern "C" bool pm_dfs_file_opened(const FIL *f);     // my_etherdfs/fs.c
@@ -437,4 +438,24 @@ bool web_folder_busy(const char *path)
         if (mounted(i + 2) && hdd_old[i].changed && inside(path, "/HDD/", hdd_old[i].path)) return true;
     }
     return PM_Config->CDR.name[0] && inside(path, "/CDROM/", PM_Config->CDRPath);
+}
+
+// Snapshot of C:
+extern char hdd_c_path[100];                      // pm_disk.cpp
+
+const char *web_undo_set(const char *what)
+{
+    if (strcmp(what, "/new") == 0) return mounted(2) ? pm_undo_create(&HDDfile[0], hdd_c_path) : "C: is not a disk image";
+    if (strcmp(what, "/back") == 0) return pm_undo_back();
+    if (strcmp(what, "/cancel") == 0) return pm_undo_cancel();
+    if (strcmp(what, "/remove") == 0) return pm_undo_remove();
+    return "Bad request";
+}
+
+void web_undo_text(char *text, size_t size)
+{
+    undo_info_t i;
+    pm_undo_info(&i);
+    snprintf(text, size, "%d %d %lu %lu %lu %d %s", i.state, i.reason, (unsigned long)i.time, (unsigned long)i.blocks, (unsigned long)i.done,
+             i.attached, i.path[0] ? i.path + 2 : "");
 }

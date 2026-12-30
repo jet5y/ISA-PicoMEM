@@ -1730,6 +1730,8 @@ IRQCMD_StartPCCMD:				; Ask the Pico to "Take the controle"
 		MOV byte CS:[PM_IRR],0		    ; If another IRR was sent in between, acknowledge again
 		OR byte CS:[DEV_ISR],ISR_MASK_PCCMD  ; Set the PC command ISR
 		MOV byte CS:[IRQ_R_PCCMD],0 	 	 ; Set IRR to 0
+		CMP byte CS:[PCCR_PCSTATE],0	; Inside another BIOS_DoPCCMD (Disk...) : its end would be lost. The PicoMEM asks again later
+		JNE PCCMD_Refused
         push_all_exceptbx		; !! Save all the registers !
 
 %if DISPLAY_IRQNb=1		
@@ -1760,6 +1762,7 @@ IRQCMD_StartPCCMD:				; Ask the Pico to "Take the controle"
 		POP DX
 %endif
 		pop_all_exceptbx
+PCCMD_Refused:
 		XOR byte CS:[DEV_ISR],ISR_MASK_PCCMD   ; Clear the PC command ISR
 		JMP  IRQ_Start_Requested_IRQ     ; Now move to the other Interrupt request in the list, if another IRQ request arrived in between	
 

@@ -843,8 +843,18 @@ static bool pm_sbtest_log()
 }
 #endif
 
+#if PM_WEB
+#include "pm_libs/pm_undo.h"
+#include "pm_web/web_screen.h"
+static bool undo_pc_waits;       // CMD_HDD_Mount ends when the disk is back to its snapshot
+#endif
+
 void PM_ExecCMD()
 {
+#if PM_WEB
+ web_screen_command();           // First : the PC can be waiting for the web page in its interrupt
+ undo_pc_waits=false;            // Any other command : The PC was reset
+#endif
 //PM_INFO("CMD %X:%X %X",PM_Command,PM_CmdDataH,PM_CmdDataL);
 //PM_INFO("C%X\n",PM_Command);
  g_c0_cmd = PM_Command;
@@ -2111,6 +2121,9 @@ watchdog_disable();
       {
        char imgpath[64+26];
        PM_INFO("[DSK][HDD] Mount\n");
+#if PM_WEB
+       pm_undo_detach();
+#endif
 
        for (int i=0;i<4;i++)
          {
@@ -2157,6 +2170,12 @@ watchdog_disable();
      PM_INFO2("[DSK][HDD] Mount End\n");
 #if PM_WEB
      web_hdd_mounted();
+     if (PM_EnableSD() && pm_undo_mounted())   // Go back to the snapshot : in the main loop, so the web page can show it
+      {
+       PM_PICO_EnablePSRAM();
+       undo_pc_waits=true;
+       break;                    // Not ready : The BIOS waits, without time limit
+      }
 #endif
      PM_PICO_EnablePSRAM();  // Re enable the PSRAM for the Memory emulation   
      PM_Status=STAT_READY;
@@ -3606,6 +3625,14 @@ for (;;) {
 #endif
 #if PM_WEB
  pm_webnet_poll();         // Web page (SD content)
+ web_screen_poll();        // Screen and keyboard of the PC
+ if (pm_undo_busy() && !multicore_fifo_rvalid())
+  {
+   PM_EnableSD();
+   bool more=pm_undo_poll();
+   PM_PICO_EnablePSRAM();
+   if (!more && undo_pc_waits) { undo_pc_waits=false; PM_Status=STAT_READY; }
+  }
 #endif
  if (BV_PCCMD_SOURCE!=0) PM_INFO("f%d ",BV_PCCMD_SOURCE); // If the PC Command is running
 

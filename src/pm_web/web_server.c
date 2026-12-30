@@ -11,8 +11,10 @@
 #include "../pm_libs/pm_soundcfg.h"
 #include "../pm_libs/pm_update.h"
 #include "../pm_libs/pm_uf2.h"
+#include "../pm_libs/pm_undo.h"
 #include "web_samefile.h"
 #include "web_blank.h"
+#include "web_screen.h"
 #include "../pm_libs/pm_setcfg.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,7 +46,7 @@ extern bool PM_PICO_EnablePSRAM(void);
 #define BK_AREA          65536u    // Backup : the browser can ask to skip areas of this size (Free space of DOS)
 #define BK_EMPTY_MS      8         // Backup : max time reading empty blocks in one poll
 
-typedef enum { ST_FREE = 0, ST_HEADERS, ST_START, ST_PAGE, ST_HEAD, ST_LIST, ST_TAIL, ST_FILE, ST_BACKUP, ST_UPLOAD, ST_MAKE, ST_COPY, ST_CHECK, ST_FLUSH } web_state_t;
+typedef enum { ST_FREE = 0, ST_HEADERS, ST_START, ST_PAGE, ST_HEAD, ST_LIST, ST_TAIL, ST_FILE, ST_BACKUP, ST_UPLOAD, ST_MAKE, ST_COPY, ST_CHECK, ST_SCREEN, ST_FLUSH } web_state_t;
 
 typedef struct {
     struct tcp_pcb *pcb;
@@ -219,17 +221,26 @@ static void build_path(web_conn_t *c, web_out_t *o)
 
 // In several parts (tail_pos), each one far smaller than the buffer : with a cut part, the page does not work at all
 _Static_assert(sizeof page_result + sizeof page_name + sizeof page_sound + sizeof page_setup < WEB_OUT_SIZE - 800, "First part of the page too big");
+_Static_assert(sizeof page_undo < WEB_OUT_SIZE - 100, "page_undo too big");
 _Static_assert(sizeof page_drives < WEB_OUT_SIZE - 100, "page_drives too big");
 
 static void build_head(web_conn_t *c)
 {
-    enum { P_SETTINGS = 0, P_DRIVES, P_CD = P_DRIVES + 4, P_FORMS, P_PATH };
+    enum { P_SETTINGS = 0, P_DRIVES, P_CD = P_DRIVES + 4, P_FORMS, P_UNDO, P_PATH };
     static char s[200];                      // Not on the stack : 2KB only
     web_out_t o;
     web_out_init(&o, c->out, sizeof c->out);
     const uint32_t part = c->tail_pos++;
     if (part == P_PATH) { build_path(c, &o); set_out(c, &o); return; }
-    if (part == P_FORMS) { web_out_str(&o, page_drives); set_out(c, &o); return; }
+    if (part == P_FORMS) {
+        web_out_str(&o, page_drives);
+        if (PM_EnableSD()) web_undo_text(s, sizeof s); else s[0] = 0;
+        PM_PICO_EnablePSRAM();
+        web_out_html(&o, s);
+        set_out(c, &o);
+        return;
+    }
+    if (part == P_UNDO) { web_out_str(&o, page_undo); set_out(c, &o); return; }
     if (part == P_SETTINGS) {
     web_out_html(&o, pm_update_result());
     web_out_str(&o, page_result);
@@ -1087,6 +1098,7 @@ static void change_name(web_conn_t *c, const char *new_name)
             fr = f_open(&t, full, FA_READ);
             if (fr == FR_OK) {
                 if (web_file_busy(&t)) busy = "In use by the PC";
+                if (!new_name && pm_undo_owns(&t)) busy = "This image has a snapshot: remove the snapshot first";
                 for (int i = 0; i < WEB_CONNS; i++)
                     if (conns[i].file_open && web_same_file(&conns[i].file, &t)) busy = "This file is being downloaded";
                 f_close(&t);
@@ -1110,6 +1122,29 @@ static void change_name(web_conn_t *c, const char *new_name)
     else                       reply_fr(c, fr);
 }
 
+// GET /?n=1 : the screen of the PC. The head, then the characters and their colours as in the video memory
+static void start_screen(web_conn_t *c)
+{
+    static const char h[] = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" SEC_HEADERS "\r\n";
+    memcpy(c->out, h, sizeof h - 1);
+    c->left = web_screen_head((uint8_t *)c->out + sizeof h - 1);
+    c->out_len = sizeof h - 1 + SCREEN_HEAD;
+    c->out_pos = 0;
+    c->tail_pos = 0;
+    c->state = c->left ? ST_SCREEN : ST_FLUSH;
+}
+
+static void build_screen(web_conn_t *c)
+{
+    const uint32_t n = c->left < sizeof c->out ? (uint32_t)c->left : sizeof c->out;
+    memcpy(c->out, web_screen_text() + c->tail_pos, n);
+    c->tail_pos += n;
+    c->left -= n;
+    c->out_len = (uint16_t)n;
+    c->out_pos = 0;
+    if (!c->left) c->state = ST_FLUSH;
+}
+
 static void start_response(web_conn_t *c)
 {
     static char new_name[WEB_PATH_SIZE + 1];  // With a '/' before it
@@ -1130,7 +1165,7 @@ static void start_response(web_conn_t *c)
     if (c->is_post && !c->our_page) { reply_error(c, "403 Forbidden", "", "Use the PicoMEM page"); return; }
     if (strcmp(c->path, "/") != 0) { reply_error(c, "404 Not Found", "", "Not found"); return; }
     char op = q && q[0] && q[1] == '=' ? q[0] : 0;
-    if (c->is_post && op != 'u' && op != 'm' && op != 'a' && op != 'b' && op != 'x' && op != 'r' && op != 's' && op != 'w' && op != 'k' && op != 'j' && op != 'c' && op != 'e' && op != 'h' && op != 'p' && op != 'v' && op != 'y' && op != 'z' && op != 'o') { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
+    if (c->is_post && op != 'u' && op != 'm' && op != 'a' && op != 'b' && op != 'x' && op != 'r' && op != 's' && op != 'w' && op != 'k' && op != 'j' && op != 'c' && op != 'e' && op != 'h' && op != 'p' && op != 'v' && op != 'y' && op != 'z' && op != 'o' && op != 't' && op != 'n') { reply_error(c, "400 Bad Request", "", "Bad request"); return; }
     const char *part = "";
     if (op == 'f' || op == 'd' || op == 'i' || op == 'g' || c->is_post) {
         char *amp = strchr(q, '&');
@@ -1163,6 +1198,18 @@ static void start_response(web_conn_t *c)
     }
     if (c->is_post && (op == 'c' || op == 'e')) { change_disk(c, op == 'e'); return; }
     if (c->is_post && op == 'o') { change_cd(c); return; }
+    if (c->is_post && op == 'n') {           // Keys : "/" and 4 digits each
+        const bool ok = web_screen_keys(c->path + 1);
+        reply_error(c, ok ? "200 OK" : "409 Conflict", "", ok ? "Done" : "The PC does not read its keyboard");
+        return;
+    }
+    if (c->is_post && op == 't') {
+        const char *e = "SD card error";
+        if (PM_EnableSD()) e = web_undo_set(c->path);
+        PM_PICO_EnablePSRAM();
+        reply_error(c, e ? "409 Conflict" : "200 OK", "", e ? e : "Done");
+        return;
+    }
     if (c->is_post && op == 's') { change_sound(c); return; }
     if (c->is_post && op == 'p') { change_setup(c); return; }
     if (c->is_post && op == 'h') { start_make(c, part); return; }
@@ -1178,6 +1225,15 @@ static void start_response(web_conn_t *c)
         if (PM_EnableSD()) mk = f_mkdir(full);
         PM_PICO_EnablePSRAM();
         reply_fr(c, mk);
+        return;
+    }
+    if (op == 'n') { start_screen(c); return; }
+    if (op == 'l') {
+        static char t[200];
+        t[0] = 0;
+        if (PM_EnableSD()) web_undo_text(t, sizeof t);
+        PM_PICO_EnablePSRAM();
+        reply_error(c, "200 OK", "", t);
         return;
     }
     if (op == 'q') { static char rep[3400]; web_report(rep, sizeof rep); reply_error(c, "200 OK", "", rep); return; }
@@ -1471,6 +1527,7 @@ void web_server_poll(void)
         }
         if (c->state == ST_FILE) { if (!build_file(c)) { conn_abort(c); return; } }
           else if (c->state == ST_BACKUP) { if (!build_backup(c)) { conn_abort(c); return; } }
+          else if (c->state == ST_SCREEN) build_screen(c);
           else if (c->state == ST_PAGE) build_start(c);
           else if (c->state == ST_HEAD) build_head(c);
           else build_list(c);

@@ -453,6 +453,11 @@ static void hdd_fast_seek(uint8_t n, Bit32u *small_table)
    }
 }
 
+#if PM_WEB
+#include "pm_undo.h"
+char hdd_c_path[100];            // Image used as first disk, with its real extension
+#endif
+
 // * Mount disks for Int13h
 // * All the Files must be closed before ( HDDfile[] )
 uint8_t pm_mounthddimage(char *diskfilename, uint8_t hddnumber)
@@ -522,6 +527,11 @@ uint8_t pm_mounthddimage(char *diskfilename, uint8_t hddnumber)
 // Create the Table for image fast Seek
 
   hdd_fast_seek(hddnumber-1,imageDiskList[hddnumber+1]->clmt);
+
+#if PM_WEB
+  if (hddnumber==1) snprintf(hdd_c_path,sizeof hdd_c_path,"%s",diskfilename);
+  pm_undo_attach(&HDDfile[hddnumber-1],diskfilename,(uint32_t)finfo.fdate<<16|finfo.ftime);   // Snapshot
+#endif
 
 // Now set the disk Geometry
   if (vhd) { 

@@ -254,12 +254,15 @@ pm_soundcfg_res_t pm_soundcfg_set(const char *text)
     strcat(t, "\n");
     FRESULT fr = FR_NOT_READY;
     const uint8_t adlib = s.adlib;
+    // Sound chosen here also starts with the PC. Without any card, the switch of the setup menu does not change
+    const uint8_t on = s.card != 'n' || s.midi || s.cvx || s.adlib || s.cms || s.tdy || s.mmb ? 1 : PM_Config->AudioOut;
     const pm_cfg_part_t part[] = {
+        { offsetof(PMCFG_t, AudioOut), &on, 1 },
         { offsetof(PMCFG_t, Adlib),   &adlib, 1 },
         { offsetof(PMCFG_t, CMSPort), &s.cms, 2 },
         { offsetof(PMCFG_t, TDYPort), &s.tdy, 2 },
         { offsetof(PMCFG_t, MMBPort), &s.mmb, 2 } };
-    PM_Config->Adlib = adlib; PM_Config->CMSPort = s.cms; PM_Config->TDYPort = s.tdy; PM_Config->MMBPort = s.mmb;
+    PM_Config->AudioOut = on; PM_Config->Adlib = adlib; PM_Config->CMSPort = s.cms; PM_Config->TDYPort = s.tdy; PM_Config->MMBPort = s.mmb;
     if (PM_EnableSD() && pm_SaveConfigParts(part, sizeof part / sizeof part[0])) {
         fr = f_open(&f, SOUNDCFG_FILE, FA_WRITE | FA_CREATE_ALWAYS);
         if (fr == FR_OK) {

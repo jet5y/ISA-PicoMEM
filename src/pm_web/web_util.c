@@ -121,16 +121,21 @@ bool web_path_ok(const char *p)
 
 bool web_name_hidden(const char *name)
 {
-    static const char w[] = "wifi.txt";
-    size_t i;
+    static const char *const hidden[] = { "wifi.txt", "pmundo.idx", "pmundo.dat" };   // Snapshot : see pm_undo.h
     if (web_is_tmp(name)) return true;
-    for (i = 0; w[i]; i++) {
-        char c = name[i];
-        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
-        if (c != w[i]) return false;
+    for (unsigned h = 0; h < sizeof hidden / sizeof hidden[0]; h++) {
+        const char *w = hidden[h];
+        size_t i;
+        for (i = 0; w[i]; i++) {
+            char c = name[i];
+            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            if (c != w[i]) break;
+        }
+        if (w[i]) continue;
+        while (name[i] == '.' || name[i] == ' ') i++;
+        if (name[i] == 0) return true;
     }
-    while (name[i] == '.' || name[i] == ' ') i++;
-    return name[i] == 0;
+    return false;
 }
 
 // Header value : "Basic base64(user:password)". Any user name is accepted.

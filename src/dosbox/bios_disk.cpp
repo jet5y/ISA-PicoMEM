@@ -45,6 +45,7 @@ extern pio_spi_inst_t psram_spi;
 #include "dev_audiomix.h"     // For Audio Pause / Resume
 #if PM_WEB
 #include "../pm_web/web_floppy.h"   // Backup of an image in use
+#include "../pm_libs/pm_undo.h"     // Snapshot
 #endif
 
 extern "C" void sd_stream_flush(void);  // sd_card_spi.c : End the SD multi block access
@@ -263,6 +264,7 @@ Bit8u imageDisk::Read_AbsoluteSector(Bit32u sectnum, void * data) {
 	if ((FR_OK != fr) || (byteread != sector_size))
 	{
 	  diskimg->err = 0;  // FatFs refuses any new access after an error : Let the PC retry
+	  f_lseek(diskimg,0); // From the start : the current cluster may be wrong, the retry would use a wrong place of the SD
 	  PM_ERROR("Fail: %d \n",fr);
 	  return 0x04;  //04h : sector not found/read error (BIOS error code)
 	}
@@ -290,6 +292,7 @@ Bit8u imageDisk::Write_AbsoluteSector(Bit32u sectnum, void *data) {
 	if (!(diskimg->flag & FA_WRITE)) return 0x03;  //03h : Write protected (Read only image)
 #if PM_WEB
 	web_backup_write(diskimg,bytenum);   // The backup of this image must read this part again
+	pm_undo_write(diskimg,bytenum);      // Snapshot : saves the old content first
 #endif
 
 //PM_INFO("fwrite: pos %d - ",bytenum);
@@ -298,6 +301,7 @@ Bit8u imageDisk::Write_AbsoluteSector(Bit32u sectnum, void *data) {
 	if ((FR_OK != fr) || (bytewrite != sector_size))
 	{
 	  diskimg->err = 0;  // FatFs refuses any new access after an error : Let the PC retry
+	  f_lseek(diskimg,0); // From the start : the current cluster may be wrong, the retry would use a wrong place of the SD
 	  PM_ERROR("Fail: %d \n",fr);
 	  return 0x04;  //04h : sector not found/write error
 	}

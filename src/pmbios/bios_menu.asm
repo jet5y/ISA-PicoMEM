@@ -309,8 +309,8 @@ BIOS_Sub2Data   DW PMCFG_FDD0Size,PMCFG_FDD1Size,PMCFG_HDD0Size,PMCFG_HDD1Size,P
 ;*********************************************
 ;**** Sub Menu 3 Definitions (Audio)   ****
 ;*********************************************
-BIOS_SubMenu3 DB 2,4,BK_G,1,'Global Audio',0
-			  DB 3,6,BL_G,1,'Output:',0
+BIOS_SubMenu3 DB 2,4,BK_G,1,'All Sound Cards',0
+			  DB 3,6,BL_G,1,'At start:',0
 
 			  DB 2,8,BK_G,1,'Sound Cards',0
               DB 3,10,BL_G,1,'Adlib:',0
