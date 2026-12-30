@@ -1039,14 +1039,21 @@ if (mt_beg==MEM_EMS) mt_beg=0xFF;    // EMS > Slow Copy via CPU
 		    		}
                 // ** Ask the BIOS to Copy the data to the application buffer (in Background)
 
-                PC_MemCopyW_512b(PC_DB_Start+BOffset,PCBuffer_Start);
+                if (!PC_MemCopyW_512b(PC_DB_Start+BOffset,PCBuffer_Start))    // Waits for the end of the previous copy
+				    {
+					 reg_ah = 0x04;
+					 reg_SetCF();
+					 return CBRET_NONE;
+				    }
           		if (PCCR_PCSTATE==PCC_PCS_RESET) return CBRET_NONE;		// Quit if Reset asked
 #if BOARD_WM10||BOARD_WM20||BOARD_PM15
 				pm_audio_domix(true);   // Insert Audio Mix during the wait time
 #else
 				pm_audio_domix(false);   // Insert Audio Mix during the wait time
 #endif
+#if !BOARD_PM20   // PicoMEM 2.0 : The next sector is read to the other half of the buffer during the copy, as for the writes
 				if (!PC_Wait_CMD_End_Disk()) return CBRET_NONE; // Wait until the PC finish a sector copy				
+#endif
 
 			   break;
 		    case MEM_RAM:  // ** Disk Read to the PC RAM emulated in the Pico SRAM

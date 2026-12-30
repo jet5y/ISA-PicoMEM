@@ -105,6 +105,8 @@ void isa_irq_init()
 // Source : Interrupt request source or IRQ command
 // HW IRQ number to use or 1    : Argument variable to send to the IRQ
 // Force  : Start anyway even if running
+volatile uint32_t PM_IRQ_Resent;       // Signals sent again because the previous one was never taken
+
 void __not_in_flash_func(isa_pm_irq_raise)(uint8_t Source,uint8_t irqnb,bool Force)
 {
 
@@ -123,7 +125,11 @@ void __not_in_flash_func(isa_pm_irq_raise)(uint8_t Source,uint8_t irqnb,bool For
 
 #if UART_PIN0
 #else // DOOM Does not work if next line modified
-  if ((!SVAR_IRQ->PM_IRR)|Force) {  // If the PicoMEM IRQ is not started don't ask again (Add in IRR List is sufficient)
+  // PM_IRR can stay at 1 for ever if the PC never took the previous signal (Its request can be withdrawn by a PC command) :
+  // Without a new signal after 10ms, no source could interrupt the PC any more
+  const bool Lost = SVAR_IRQ->PM_IRR && (time_us_64()-PM_IRQ_SendTime)>10000;
+  if (Lost && !Force) PM_IRQ_Resent++;
+  if ((!SVAR_IRQ->PM_IRR)|Force|Lost) {  // If the PicoMEM IRQ is not started don't ask again (Add in IRR List is sufficient)
   // PicoMEM IRQ Up
      critical_section_enter_blocking(&pm_irq_crit);
      if (PM_IRQ_raised)
@@ -137,8 +143,7 @@ void __not_in_flash_func(isa_pm_irq_raise)(uint8_t Source,uint8_t irqnb,bool For
      PM_IRQ_raised=true;
      critical_section_exit(&pm_irq_crit);
 
-   } else if ((time_us_64()-PM_IRQ_SendTime)>10000) { // Try to add force here, in case another SB detect code redirect IRQ7
-   } 
+   }
 #endif
   IRQ_raise_inprogress=false;
 }

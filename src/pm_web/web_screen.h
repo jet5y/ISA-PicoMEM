@@ -13,6 +13,13 @@ extern "C" {
 #define SCREEN_MAX 8000                              // 80 x 50
 #define SCREEN_HEAD 12
 
+typedef struct {
+    uint32_t count, back;                            // Requests not taken for one second, and taken after a new signal
+    uint8_t requested, service, source;              // PM_IRR, PM_ISR and the request, at the first of them
+    int32_t ack_to_raise_us, sent_us;                // From the end of the previous interrupt to the request, then to its signal
+} web_screen_lost_t;
+extern web_screen_lost_t web_screen_lost;
+
 void web_screen_poll(void);
 void web_screen_command(void);                       // Before each command of the PC : ends the request, or the two would mix
 uint32_t web_screen_head(uint8_t *h);                // Fills SCREEN_HEAD bytes, returns the size of the text. Keeps the screen updated for 3 s

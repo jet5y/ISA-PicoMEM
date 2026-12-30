@@ -166,11 +166,26 @@ void web_screen_command(void)
     raised = false;
 }
 
+// What the interrupt was doing when a request was not taken for one second, for the problem report
+web_screen_lost_t web_screen_lost;
+static void lost_note(uint32_t now)
+{
+    web_screen_lost_t *l = &web_screen_lost;
+    l->count++;
+    if (again) return;                      // Same one : keep the first state
+    l->requested = SVAR_IRQ->PM_IRR;
+    l->service = SVAR_IRQ->PM_ISR;
+    l->source = SVAR_IRQ->IRR_list[IRQ_R_PCCMD];
+    l->ack_to_raise_us = (int32_t)(raised_us - (uint32_t)PM_IRQ_AckTime);
+    l->sent_us = (int32_t)((uint32_t)PM_IRQ_SendTime - raised_us);
+}
+
 void web_screen_poll(void)
 {
     const uint32_t now = time_us_32();
     if (raised) {
         if (taken()) {
+            if (again) web_screen_lost.back++;
             answered = serve();
             raised = again = false;
             answer_ms = ms();
@@ -181,7 +196,7 @@ void web_screen_poll(void)
         if (SVAR_IRQ->IRR_list[IRQ_R_PCCMD]) gone_us = 0;
         else if (!gone_us) gone_us = now | 1;
         else if ((int32_t)(now - gone_us) > 2000) { raised = false; next_us = now + 5000; return; }    // Refused : the PC uses the PC commands
-        if (now - raised_us > 1000000) { web_screen_command(); again = true; next_us = now + 100000; }    // The program does not take interrupts
+        if (now - raised_us > 1000000) { lost_note(now); web_screen_command(); again = true; next_us = now + 100000; }    // The program does not take interrupts
         return;
     }
     // Taken after we stopped waiting for it : the PC must not wait for ever. A command of the PC is seen before its own wait

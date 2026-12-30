@@ -1,4 +1,6 @@
 #include "bios_int13h.h"
+#include <string.h>
+#include "hardware/sync.h"
 
 #include "pico/stdlib.h"
 #include "pm_debug.h"
@@ -24,9 +26,16 @@ uint64_t PM_Int13h_TotalUs=0;
 // alive across a burst of BIOS disk calls.
 */
 
+// The shared drive (PMDFS) uses the disk buffer for its requests and answers. A disk cache (SMARTDRV) writes to C:
+// from an interrupt, also when PMDFS prepares a request or reads an answer : the buffer must be given back unchanged,
+// if not the request has a wrong handle or offset (COPY from the shared drive stopped after 64 KB)
+#define INT13_BUFFER 1024u        // Two sectors, one is copied by the PC and the other one is used by the SD
+static uint32_t buffer_before[INT13_BUFFER / 4];
+
 void bios_int13h_execute()
 {
   BV_PCCMD_SOURCE = 1;
+  memcpy(buffer_before, (const void *)PM_PTR_DISKBUFFER, INT13_BUFFER);
   const uint32_t start_us = time_us_32();
 /*     if (BV_PCCMD_SOURCE!=0)  // If the PC Command is running
         {
@@ -78,6 +87,9 @@ void bios_int13h_execute()
   PM_Int13h_Nb++;
   PM_Int13h_TotalUs += t_us;
   if (t_us > PM_Int13h_MaxUs) PM_Int13h_MaxUs = t_us;
+  if (PCCR_PCSTATE == PCC_PCS_INPROGRESS) PC_Wait_CMD_End_Timeout(100000);    // After an error, the last copy can be in progress
+  memcpy((void *)PM_PTR_DISKBUFFER, buffer_before, INT13_BUFFER);
+  __dmb();
   PC_End();
   BV_PCCMD_SOURCE = 0;
 

@@ -15,6 +15,7 @@
 #include "../pm_libs/pm_disk.h"
 #include <stddef.h>
 #include "web_floppy.h"
+#include "web_screen.h"
 #include "../pm_libs/pm_names.h"
 #include "web_samefile.h"
 #include "../pm_libs/pm_undo.h"
@@ -51,6 +52,7 @@ bool web_hdd_warning(uint8_t d, char *b, size_t size)
 }
 
 extern "C" int pm_wifi_report(char *b, int size);
+extern "C" uint32_t sd_ra_hits, sd_ra_fills;     // sd_card_spi.c
 
 int web_report(char *b, int size)
 {
@@ -59,6 +61,12 @@ int web_report(char *b, int size)
                      (unsigned long)((time_us_32() - PM_DiskLED_LastUs) / 1000), PM_Int13h_LEDCount, (unsigned long)dev_audiomix.dev_active);
     n += snprintf(b + n, size - n, "Disk requests: %lu, average %lu us, longest %lu us\n", (unsigned long)PM_Int13h_Nb,
                   (unsigned long)(PM_Int13h_Nb ? PM_Int13h_TotalUs / PM_Int13h_Nb : 0), (unsigned long)PM_Int13h_MaxUs);
+    n += snprintf(b + n, size - n, "Read ahead: %lu sectors from memory, %lu reads\n", (unsigned long)sd_ra_hits, (unsigned long)sd_ra_fills);
+    const web_screen_lost_t *l = &web_screen_lost;
+    n += snprintf(b + n, size - n, "Signals not answered: %lu, answered later %lu. Last: requested %u, in service %u, source %u, %ld us after the previous, sent %ld us\n",
+                  (unsigned long)l->count, (unsigned long)l->back, l->requested, l->service, l->source, (long)l->ack_to_raise_us, (long)l->sent_us);
+    extern volatile uint32_t PM_IRQ_Resent;        // isa_irq.cpp
+    n += snprintf(b + n, size - n, "Signals sent again: %lu\n", (unsigned long)PM_IRQ_Resent);
     PM_Int13h_Nb = 0; PM_Int13h_MaxUs = 0; PM_Int13h_TotalUs = 0;     // Since the last report
     n += pm_wifi_report(b + n, size - n);
     extern uint32_t g_c0_longest[9];               // pm_cmd.cpp : web, USB, keyboard, MIDI, CD, SB, sound, timed work, PC command

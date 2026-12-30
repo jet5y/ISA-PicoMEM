@@ -1064,12 +1064,22 @@ IRQ_Test_End:
 ; Wait for the end of the PicoMEM initialisation
 ; - No valid status (FFh : The PicoMEM does not answer yet) : Wait 5s maximum
 ; - Init in progress : Wait, and display a message after 20s with the state of PSRAM, SD, USB, Config and Wifi
+; The BIOS timer (40h:6Ch) and IRQ0 can be stopped when the option ROM are started : Count with the timer channel 2 (Speaker, Off)
 PM_WaitInit:
-	PUSH ES
-	MOV AX,40h
-	MOV ES,AX
-	MOV BX,ES:[6Ch]			; Start time (BIOS Timer, 18.2 per second)
-	MOV DX,16				; 1M status reads maximum if the timer is stopped
+	PUSH SI
+	IN AL,61h
+	PUSH AX					; Restored at the end
+	AND AL,0FCh
+	OR AL,1					; Channel 2 counts, speaker Off
+	OUT 61h,AL
+	MOV AL,0B4h				; Channel 2, mode 2, 65536 : 18.2 turns per second
+	OUT 43h,AL
+	XOR AX,AX
+	OUT 42h,AL
+	XOR BX,BX				; Number of turns
+	OUT 42h,AL
+	XOR SI,SI				; Last value
+	MOV DX,16				; 1M status reads maximum
 	XOR CX,CX
 	XOR DI,DI				; 1 when the message is displayed
 .Loop:
@@ -1078,22 +1088,33 @@ PM_WaitInit:
 	JE .InInit
 	CMP AL,STAT_LAST
 	JBE .End
-	MOV AX,ES:[6Ch]
-	SUB AX,BX
-	CMP AX,91
+	CALL .Count
+	CMP BX,91
 	JAE .End
 	LOOP .Loop
 	DEC DX
 	JNZ .Loop
 .End:
-	POP ES
+	POP AX
+	OUT 61h,AL
+	POP SI
+	RET
+.Count:
+	MOV AL,80h				; Latch the channel 2
+	OUT 43h,AL
+	IN AL,42h
+	MOV AH,AL
+	IN AL,42h
+	XCHG AL,AH
+	CMP SI,AX				; It counts down : Higher than the last value = one more turn
+	ADC BX,0
+	MOV SI,AX
 	RET
 .InInit:
 	OR DI,DI
 	JNZ .Loop
-	MOV AX,ES:[6Ch]
-	SUB AX,BX
-	CMP AX,364
+	CALL .Count
+	CMP BX,364
 	JB .Loop
 	INC DI
 	PUSH BX

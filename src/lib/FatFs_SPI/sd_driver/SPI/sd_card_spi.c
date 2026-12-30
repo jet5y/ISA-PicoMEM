@@ -398,6 +398,19 @@ static uint32_t sd_stream_rd_next;      // Next sector sent by the card
 static int sd_stream_err = 0;           // First error seen when ending a multi block write
 static void sd_stream_rd_stop(sd_card_t *sd_card_p);
 
+// Read ahead : DOS reads small files and directories one sector at a time. From the second consecutive
+// sector, RA_BLOCKS sectors are read at once and the next requests are answered from the memory.
+// All the writes to the card are done by sd_write_blocks, that forgets them : never an old sector.
+#if SD_STREAM && BOARD_PM20
+#define RA_BLOCKS 8
+static uint8_t ra_buf[RA_BLOCKS * 512] __attribute__((aligned(4)));
+#else
+#define RA_BLOCKS 0
+#endif
+static uint32_t ra_first, ra_count;     // Sectors in ra_buf (0 : none)
+static uint32_t ra_next;                // Sector after the last one block read
+uint32_t sd_ra_hits, sd_ra_fills;       // For the problem report
+
 static void sd_acquire(sd_card_t *sd_card_p) {
     sd_lock(sd_card_p);
     if (sd_stream_rd_open) {  // End the read in progress, the card is already selected
@@ -1021,6 +1034,30 @@ static block_dev_err_t sd_read_blocks(sd_card_t *sd_card_p, uint8_t *buffer,
             return SD_BLOCK_DEVICE_ERROR_NO_RESPONSE;
     }
     sd_acquire(sd_card_p);
+#if RA_BLOCKS
+    if (1 == num_rd_blks) {
+        const bool follows = data_address == ra_next;
+        ra_next = data_address + 1;
+        if (data_address - ra_first >= ra_count && follows && data_address + RA_BLOCKS < sd_card_p->state.sectors &&
+            !(sd_card_p->state.m_Status & (STA_NOINIT | STA_NODISK))) {
+            ra_count = 0;
+            if (SD_BLOCK_DEVICE_ERROR_NONE == in_sd_read_blocks(sd_card_p, ra_buf, data_address, RA_BLOCKS)) {
+                ra_first = data_address;
+                ra_count = RA_BLOCKS;
+                sd_ra_fills++;
+            } else {    // The normal read below tries again
+                sd_cmd(sd_card_p, CMD12_STOP_TRANSMISSION, 0x0, false, 0);
+                sd_resync(sd_card_p);
+            }
+        }
+        if (data_address - ra_first < ra_count) {
+            memcpy(buffer, ra_buf + (data_address - ra_first) * 512, 512);
+            sd_ra_hits++;
+            sd_release(sd_card_p);
+            return SD_BLOCK_DEVICE_ERROR_NONE;
+        }
+    }
+#endif
     unsigned retries = SD_RW_TRIES;
     uint32_t start = millis();
     block_dev_err_t status;
@@ -1353,6 +1390,7 @@ static block_dev_err_t sd_write_blocks(sd_card_t *sd_card_p, uint8_t const buffe
                                        uint32_t data_address, uint32_t num_wrt_blks) 
 {
         TRACE_PRINTF("%s(0x%p, 0x%lx, 0x%lx)\n", __func__, buffer, data_address, num_wrt_blks);
+    ra_count = 0;       // Before anything else : the sectors read ahead can be old from now on
     // Check if the SD card pointer is valid
     if (NULL == sd_card_p)
         return SD_BLOCK_DEVICE_ERROR_PARAMETER;
@@ -1792,6 +1830,7 @@ DSTATUS sd_card_spi_init(sd_card_t *sd_card_p) {
 
     // Initialize the member variables
     sd_card_p->state.card_type = SDCARD_NONE;
+    ra_count = 0;       // Can be another card
 
     // Acquire the SD card
     sd_spi_acquire(sd_card_p);
