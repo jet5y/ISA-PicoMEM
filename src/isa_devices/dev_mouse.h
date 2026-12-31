@@ -18,8 +18,8 @@ extern volatile pm_mouse_t pm_mouse;
 #ifdef __cplusplus
 extern "C" {
 #endif
-void pm_mouse_add(int dx, int dy, uint8_t buttons);
-bool pm_mouse_take(int8_t *dx, int8_t *dy, uint8_t *buttons);   // Next movement for the PC. false: nothing new
+void pm_mouse_add(int dx, int dy, int wheel, uint8_t buttons);  // wheel : + is away from the user
+bool pm_mouse_take(int8_t *dx, int8_t *dy, uint8_t *buttons);   // Next movement for the PC. false: nothing new. Bits 4-7 of buttons: steps of the wheel for PMMOUSE, signed, + is down
 void pm_mouse_clear(void);
 #ifdef __cplusplus
 }

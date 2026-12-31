@@ -326,6 +326,9 @@ void cyw43_cb_process_ethernet(void *cb_data, int itf, size_t len, const uint8_t
 
 static void cyw43be_send(const uint8_t *frame, uint16_t len)
 {
+#if PM_WEB
+    if (pm_webnet_dos(frame, len)) return;
+#endif
     cyw43_send_ethernet(&cyw43_state, CYW43_ITF_STA,
                         len, frame, false);
 }

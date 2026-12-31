@@ -276,8 +276,8 @@ BUTTLASTSTATE	struc
   lastrow	dw	?
   lastcol	dw	?
 BUTTLASTSTATE ends
-buttpress	BUTTLASTSTATE <>
-buttrelease	BUTTLASTSTATE <>
+buttpress	BUTTLASTSTATE 3 dup (<>)
+buttrelease	BUTTLASTSTATE 3 dup (<>)
 wheel		BUTTLASTSTATE <>		; wheel counter since last access
 wheelUIR	db	?		; wheel counter for UIR
 		even
@@ -3133,6 +3133,12 @@ if PicoMEM
 ; -60h : Call UpdateMouse
 updatemouse_60:
 		mov ax,dx	; Put Back button in ax
+		mov	ah,al		; JetMEM: bits 4-7 = steps of the wheel (signed, + is down)
+		push	cx
+		mov	cl,4
+		shr	ah,cl
+		pop	cx
+		and	al,0Fh
 		call mouseupdate
 		pop ds
 		iret
@@ -3550,7 +3556,7 @@ endif						; -X-
 
 ;	CODE_	MOV_CX	mousetype,<db ?,0>	; 0=PS/2,1=MSys,2=LT,3=MS,
 		OPCODE_MOV_CX
-mousetype	db ?,0
+mousetype	db 80h,0		; JetMEM: PS/2 with a wheel (was 0). Next line: list of all types
 						; 80h=PS/2+wheel,83h=MS+wheel
 		test	cl,7Fh
 		mov	al,00000000b	; =0

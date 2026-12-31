@@ -17,9 +17,16 @@ extern volatile uint8_t PM_Status;
 #define CHUNK     512u                               // The interrupts of the PC wait during the copy : less than 1 ms
 #define BIOS_VARS 0x90u
 #define KEYS      64u
+#define GAP_US    5000u                              // For the program of the PC, between two interrupts
+#define FULL_US   40000u                             // The same if the keyboard buffer is full
 #define PARAMS    10u                                // Bytes used by our commands
 
+#if PM_WEB_PSRAM
+#include "psram_cached.h"
+static uint8_t *text = (uint8_t *)0;                // Only written and read by the web page : no need of fast memory
+#else
 static uint8_t text[SCREEN_MAX];
+#endif
 static uint8_t info[SCREEN_HEAD];                    // Number, answer, mode, columns, rows, cursor x, y, visible
 static uint32_t size_now, pos;                       // Of the screen being copied
 static uint16_t keys[KEYS];
@@ -27,6 +34,8 @@ static uint32_t k_head, k_tail;
 static bool raised, answered;
 static bool again;                                   // The last request was never taken : its signal can be lost, send a new one
 static uint32_t raised_us, gone_us, next_us, want_ms, answer_ms;
+static uint32_t served_us;                           // End of the last answer
+static bool full;                                    // The keyboard buffer of the BIOS had no place for all keys
 static uint32_t active_ms;                           // Last key or change of the screen : read more often
 
 static uint32_t ms(void) { return to_ms_since_boot(get_absolute_time()); }
@@ -98,11 +107,13 @@ static bool type_keys(void)
 {
     uint16_t head = w16(0x1A), tail = w16(0x1C), first = w16(0x80), last = w16(0x82);
     if (!first || !last) { first = 0x1E; last = 0x3E; }
+    full = true;                                     // Also if the buffer can not be used now
     if (first >= last || last > 0x400 || (first | last | head | tail) & 1 || head < first || head >= last || tail < first || tail >= last) return true;
     const uint16_t before = tail;
+    full = false;
     while (k_tail != k_head) {
         const uint16_t next = tail + 2 == last ? first : (uint16_t)(tail + 2);
-        if (next == head) break;                     // Full
+        if (next == head) { full = true; break; }
         if (!write16(0x400u + tail, keys[k_tail % KEYS])) return false;
         k_tail++;
         tail = next;
@@ -118,6 +129,10 @@ static bool read_screen(void)
     const uint32_t cols = w16(0x4A), start = w16(0x4E);
     uint32_t rows = PM_DP_RAM[DP_BIOS + 0x84] + 1u;
     if (rows < 25 || rows > 60) rows = 25;
+#if PM_WEB_PSRAM
+    if (!text) text = (uint8_t *)psc_calloc(1, SCREEN_MAX);
+    if (!text) return false;
+#endif
     const bool is_text = (mode <= 3 || mode == 7) && (cols == 40 || cols == 80) && cols * rows * 2 <= SCREEN_MAX;
     const uint32_t size = is_text ? cols * rows * 2 : 0;
     const uint8_t x = PM_DP_RAM[DP_BIOS + 0x50 + page * 2], y = PM_DP_RAM[DP_BIOS + 0x51 + page * 2];
@@ -189,7 +204,8 @@ void web_screen_poll(void)
             answered = serve();
             raised = again = false;
             answer_ms = ms();
-            next_us = time_us_32() + (!answered ? 2000000 : pos || k_tail != k_head ? 3000 : ms() - active_ms < 2000 ? 30000 : 150000);
+            served_us = time_us_32();
+            next_us = served_us + (!answered ? 2000000 : pos ? 3000 : full ? FULL_US : ms() - active_ms < 2000 ? 30000 : 150000);
             gone_us = 0;
             return;
         }
@@ -202,7 +218,9 @@ void web_screen_poll(void)
     // Taken after we stopped waiting for it : the PC must not wait for ever. A command of the PC is seen before its own wait
     if (taken() && PM_Status == STAT_READY && !multicore_fifo_rvalid()) { end(); return; }
     if (!wanted()) { k_tail = k_head; next_us = now; return; }      // Nobody looks at it. next_us : more than 35 minutes ago would be the future
-    if ((int32_t)(now - next_us) < 0 && !(k_tail != k_head && answered && !pos)) return;
+    // New keys do not wait for the next look at the screen. But the PC always gets time between two interrupts : without it
+    // its program can not empty the keyboard buffer, and the interrupts pile up ("Internal stack overflow" of MS-DOS)
+    if ((int32_t)(now - next_us) < 0 && (k_tail == k_head || !answered || pos || full || now - served_us < GAP_US)) return;
     if (!BV_IRQ || PM_Status != STAT_READY || PCCR_PCSTATE != PCC_PCS_NOTREADY || multicore_fifo_rvalid()) return;
     BV_PCCMD_SOURCE = 0;
     __dmb();

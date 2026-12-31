@@ -10,6 +10,7 @@ target_sources(USB_Host_Driver INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}/hid/devices/generic/hid_gamepad.c
     ${CMAKE_CURRENT_LIST_DIR}/hid/devices/generic/hid_keyboard.c
     ${CMAKE_CURRENT_LIST_DIR}/hid/devices/generic/hid_mouse.c
+    ${CMAKE_CURRENT_LIST_DIR}/hid/devices/generic/mouse_report.c
     ${CMAKE_CURRENT_LIST_DIR}/hid/devices/generic/hid_parser.c
     ${CMAKE_CURRENT_LIST_DIR}/hid/devices/generic/sinput_host.c
     ${CMAKE_CURRENT_LIST_DIR}/hid/devices/vendors/sony/sony_ds3.c

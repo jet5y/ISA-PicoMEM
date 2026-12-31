@@ -308,6 +308,23 @@ volatile uint8_t  g_c0_cmd      __attribute__((section(".uninitialized_data")));
 // Longest time in each part of the main loop, for the problem report
 #define C0_PARTS 9
 uint32_t g_c0_longest[C0_PARTS];
+
+// Why the PicoMEM started, for the problem report. Read before the marks are written again
+#include "hardware/structs/watchdog.h"
+#include "hardware/structs/powman.h"
+extern "C" {
+#include "crash.h"
+}
+char PM_StartInfo[96] = "not known";
+static void pm_start_info()
+{
+    const uint32_t wd = watchdog_hw->reason & 3, cr = powman_hw->chip_reset >> 16;
+    crash_handler_init();
+    const crash_info_t *ci = crash_handler_get_info();
+    if (ci) snprintf(PM_StartInfo, sizeof PM_StartInfo, "program error at %08lX from %08lX (%lX)", (unsigned long)ci->cy_faultFrame.pc, (unsigned long)ci->cy_faultFrame.lr, (unsigned long)cr);
+    else if ((wd & 1) && g_c0_bc_magic == 0xC0DE5742u) snprintf(PM_StartInfo, sizeof PM_StartInfo, "stopped for 8 seconds in part %u, command %02X (%lX)", g_c0_stage, g_c0_cmd, (unsigned long)cr);
+    else snprintf(PM_StartInfo, sizeof PM_StartInfo, "%s (%lX, %lX)", wd ? "by its own program" : "power or reset", (unsigned long)cr, (unsigned long)wd);
+}
 static inline void C0_STAGE(uint8_t n)
 {
     static uint32_t since;
@@ -3370,8 +3387,8 @@ PM_Config->PSRAM_Ext=0;            // Force PSRAM emulated RAM Off
 // ************  Init the Pimoroni / PM1.5 PSRAM  ******************
 #ifdef PIMORONI_PICO_PLUS2_RP2350
 #if PSRAM_HEAP
-PM_INFO(">Init RP2350 PSRAM with Heap at 1MB\n");
-setup_psram(true,1024*1024);    // Without heap, Start at 1MB
+PM_INFO(">Init RP2350 PSRAM with Heap at 6MB\n");
+setup_psram(true,6*1024*1024);    // After the EMS (4MB), the RAM (1MB) and the GUS (1MB), see dev_memory.h
 PM_INFO("PSRAM Heap total space: %d bytes\n",ps_total_space());
 #else
 PM_INFO(">Init RP2350 PSRAM:");
@@ -3613,6 +3630,7 @@ continue;  // Skip all ISA-specific update code below
 // DIAGNOSTIC: arm the Core 0 hang watchdog. 8 s is far above any normal
 // main-loop section, so it only fires on a real hang. g_c0_bc_magic marks the
 // breadcrumb as valid so a cold boot isn't misreported.
+pm_start_info();
 g_c0_bc_magic = C0_BC_MAGIC;
 watchdog_enable(8000, true);
 #endif

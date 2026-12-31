@@ -167,6 +167,18 @@ static inline void pmio_trace_push(uint8_t, uint8_t, uint8_t) {}
 void pmio_trace_drain(void) {}
 #endif
 
+// Flight recorder, for the problem report : the last steps that a test program wrote to port 7 (list 0),
+// and the begin / end of the PicoMEM interrupts, ports 5 and 6 of the BIOS (list 1). Written by Core 1 only
+volatile uint32_t PM_Step[2][16];            // Time in units of 1024 us << 12 | port << 8 | value
+volatile uint32_t PM_StepNb[2]={0,0};
+volatile uint32_t PM_StepNow=0;              // C0h and more : what a program does all the time, only the last one
+static __force_inline void step_note(uint32_t list,uint32_t port,uint8_t Data)
+{
+ const uint32_t n=PM_StepNb[list];
+ PM_Step[list][n & 15]=((time_us_32()>>10)<<12)|(port<<8)|Data;
+ PM_StepNb[list]=n+1;
+}
+
 volatile uint16_t PM_TR_CNT_L=0;
 volatile uint16_t PM_TR_CNT_H=0;
 bool PM_RE_ISREAD;
@@ -242,7 +254,7 @@ volatile uint32_t rstdiag_early_ms    = 0;   // Time of the first one
 volatile uint8_t  rstdiag_early_cmd   = 0;
 #endif
 
-bool dev_pmio_ior(uint32_t CTRL_AL8,uint8_t *Data )
+bool __attribute__((optimize("no-jump-tables"))) __not_in_flash_func(dev_pmio_ior)(uint32_t CTRL_AL8,uint8_t *Data )
 {
  uint8_t port = CTRL_AL8 & 0x07;
  bool handled = false;
@@ -284,7 +296,7 @@ bool dev_pmio_ior(uint32_t CTRL_AL8,uint8_t *Data )
   return true;
 }
 
-void dev_pmio_iow(uint32_t CTRL_AL8,uint8_t Data)
+void __attribute__((optimize("no-jump-tables"))) __not_in_flash_func(dev_pmio_iow)(uint32_t CTRL_AL8,uint8_t Data)
 {
   uint8_t port = CTRL_AL8 & 0x07;
   /* No PM_INFO here -- this runs on Core 1 inside the IOW CHRDY-asserted
@@ -318,7 +330,7 @@ void dev_pmio_iow(uint32_t CTRL_AL8,uint8_t Data)
                             if (Data==0) PM_CmdReset=true;   // Force commands reset (Then add RESET Command in command queue)
                             PM_Command=(uint8_t) Data;
                             PM_Status=STAT_CMDINPROGRESS;    // Core 1 will execute the command (I hope, at one time or another...)
-                            multicore_fifo_push_blocking(0); // Hope it never block
+                            multicore_fifo_push_blocking_inline(0); // Hope it never block
                            }
 							    break;
 					    case 1:if (Data==0x94)	PM_CMDState=0;		// Unlock if PM_CMDState=1 and Data=0x94, otherwise Lock again
@@ -347,6 +359,11 @@ void dev_pmio_iow(uint32_t CTRL_AL8,uint8_t Data)
                     PM_INFO("CW %d, %X",PM_TR_CNT_L,Data);
                    }
                  break;  
+      case 7: if (Data<0xC0) step_note(0,7,Data); else { PM_StepNow=((time_us_32()>>10)<<12)|Data; } break;
+#if !DBG_PIN_AUDIO
+      case 5: step_note(1,5,Data); break;
+      case 6: step_note(1,6,Data); break;
+#endif
 #if DBG_PIN_AUDIO                     
         case 5: //if (Data==8) DBG_ON_INT_SB();
                 //if (Data==3) DBG_ON_INT_DMA();

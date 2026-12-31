@@ -50,12 +50,15 @@
 #define DEV_GUS    17
 */
 
-bool dev_null_ior(uint32_t Addr,uint8_t *Data)
+// These two run for every port that is not ours, and the PC does NOT wait for them (no IOCHRDY for the device 0).
+// They must stay in RAM : from the flash, one cache miss made the Core 1 miss the next access of the PC. The network driver
+// reads the port 61h before most of its commands, so its "enable the interrupts" was lost and the network stopped.
+bool __not_in_flash_func(dev_null_ior)(uint32_t Addr,uint8_t *Data)
 {
  return false;
 }
 
-void dev_null_iow(uint32_t Addr,uint8_t Data)
+void __not_in_flash_func(dev_null_iow)(uint32_t Addr,uint8_t Data)
 {}
 
 __scratch_x("ISAIORTable")

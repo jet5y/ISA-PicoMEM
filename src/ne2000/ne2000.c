@@ -53,6 +53,11 @@ Try : https://github.com/Xilinx/qemu/blob/master/hw/net/ne2000.c
 // Picomem defines
 #define IRQ_NE2000  20
 
+// The PC waits (IOCHRDY) while the Core 1 runs this code. From the flash, the first access after a pause took 40us or more when
+// the Core 0 uses the cache for something else. So : all in RAM, without tables in the flash.
+#pragma GCC optimize ("no-jump-tables", "no-tree-switch-conversion")
+#define NE_RAM(f) __not_in_flash_func(f)
+
 uint8_t ne2000_asic_read(uint16_t offset, void *p) ;
 void ne2000_asic_write(uint16_t offset, uint8_t value, void *p);
 uint8_t ne2000_read(uint16_t address, void *p);
@@ -165,12 +170,36 @@ extern volatile uint32_t dbg_ne2k_ior_hist[32];
 extern volatile uint32_t dbg_ne2k_iow_hist[32];
 extern volatile uint8_t  dbg_ne2k_last_iow_data;
 
-bool dev_ne2000_ior(uint32_t Addr,uint8_t *Data) {
+// Recorder of the last register accesses of the PC, to find why the interrupts of the card stay disabled.
+// Written by the Core 1, stopped by ne2000_irq_check()
+#define NE_REC 64
+static struct { uint32_t us; uint8_t reg, val; } ne_rec[NE_REC];   // reg : bit 7 = read, bits 4-5 = page
+static volatile uint32_t ne_rec_at;
+static volatile bool ne_rec_stop;
+static volatile bool ne_imr_off;             // The driver wrote 0 in IMR, and nothing else since
+static volatile uint32_t ne_imr_writes;
+static uint32_t ne_imr_fixed;
+static volatile uint32_t ne_longest;         // Longest answer to the PC, us
+static inline void ne_record(uint8_t reg, uint8_t val)
+{
+  if (ne_rec_stop) return;
+  const uint32_t i = ne_rec_at % NE_REC, now = time_us_32();
+  // The driver never pauses while its interrupts are disabled : what enables them again was lost just before
+  if (ne_imr_off && now - ne_rec[(i + NE_REC - 1) % NE_REC].us > 2000) { ne_rec_stop = true; return; }
+  ne_rec[i].us = now; ne_rec[i].reg = reg; ne_rec[i].val = val;
+  ne_rec_at++;
+}
+
+bool NE_RAM(dev_ne2000_ior)(uint32_t Addr,uint8_t *Data) {
+   const uint32_t t0 = time_us_32();
    dbg_ne2k_ior_count++;
    Addr=(Addr-nic->base_address) & 0x1F;
    dbg_ne2k_ior_hist[Addr & 0x1F]++;
     if(Addr <= 0xF) {
      *Data=ne2000_read(Addr,nic);
+     ne_record((uint8_t)(0x80 | (nic->CR.pgsel & 3) << 4 | Addr), *Data);
+     const uint32_t t1 = time_us_32() - t0;
+     if (t1 > ne_longest) ne_longest = t1;
      return true;
     }
     else if(Addr == 0x1F) {
@@ -183,17 +212,21 @@ bool dev_ne2000_ior(uint32_t Addr,uint8_t *Data) {
 return false;
 }
 
-void dev_ne2000_iow(uint32_t Addr,uint8_t Data) {
+void NE_RAM(dev_ne2000_iow)(uint32_t Addr,uint8_t Data) {
+ const uint32_t t0 = time_us_32();
  dbg_ne2k_iow_count++;
  Addr=(Addr-nic->base_address) & 0x1F;
  dbg_ne2k_iow_hist[Addr & 0x1F]++;
  dbg_ne2k_last_iow_data = Data;
  if(Addr <= 0xF) {
+     ne_record((uint8_t)((nic->CR.pgsel & 3) << 4 | Addr), Data);
      ne2000_write(Addr,Data,nic);
     }
     else {
      ne2000_asic_write(Addr,Data,nic);
     }
+ const uint32_t t1 = time_us_32() - t0;
+ if (t1 > ne_longest) ne_longest = t1;
 
 }
 
@@ -251,18 +284,20 @@ volatile uint32_t dbg_ne2k_rx_drop_mcast = 0;  // multicast filtered
 volatile uint32_t dbg_ne2k_rx_drop_unic  = 0;  // unicast to wrong MAC
 volatile uint32_t dbg_ne2k_rx_drop_runt  = 0;  // too short
 
-static void ne2000_raise_irq(ne2000_t *ne2000) {
+static uint8_t ne_imr_last;               // Last value that enables the interrupts
+
+static void NE_RAM(ne2000_raise_irq)(ne2000_t *ne2000) {
   bus_irq_raise(IRQ_R_NE2000,ne2000->irq,true);
   dbg_ne2k_irq_raise_count++;
 }
 
-static void ne2000_lower_irq(ne2000_t *ne2000) {
+static void NE_RAM(ne2000_lower_irq)(ne2000_t *ne2000) {
   bus_irq_lower(IRQ_R_NE2000,ne2000->irq);
   dbg_ne2k_irq_lower_count++;
 }
 
 // True if an enabled interrupt is waiting for the PC
-static bool ne2000_irq_pending(const ne2000_t *n) {
+static bool NE_RAM(ne2000_irq_pending)(const ne2000_t *n) {
   return (n->ISR.pkt_rx && n->IMR.rx_inte) || (n->ISR.pkt_tx && n->IMR.tx_inte) ||
          (n->ISR.rx_err && n->IMR.rxerr_inte) || (n->ISR.tx_err && n->IMR.txerr_inte) ||
          (n->ISR.overwrite && n->IMR.overw_inte) || (n->ISR.cnt_oflow && n->IMR.cofl_inte) ||
@@ -272,6 +307,22 @@ static bool ne2000_irq_pending(const ne2000_t *n) {
 // Called every 100ms by the Core 0 : the PC only sees the interrupt line when it rises. If one was lost, the driver
 // never reads its packets and the reception stops. Without any answer of the PC for 300ms, send it again.
 void ne2000_irq_check(void) {
+  // A driver disables the interrupts of the card (IMR = 0) only while it works. If it stays like this with a packet waiting
+  // for 500ms, without another write to IMR (it can still send), the network is dead for ever : enable them again with the last value used
+  static uint32_t seen;
+  static uint8_t still;
+  const uint32_t at = ne_imr_writes;
+  const bool off = NE2000_Enabled && nic && nic->CR.start && !nic->CR.stop && nic->ISR.pkt_rx && ne_imr_last &&
+                   !(nic->IMR.rx_inte || nic->IMR.tx_inte);
+  if (!off || at != seen) { seen = at; still = 0; }
+  else if (++still >= 5) {
+    still = 0;
+    ne_rec_stop = true;                      // Keep what happened before, for the problem report
+    ne_imr_fixed++;
+    ne_imr_off = false;
+    nic->IMR.tx_inte = (ne_imr_last & 0x02) != 0;          // ne2000_irq_check sends the signal, below
+    nic->IMR.rx_inte = (ne_imr_last & 0x01) != 0;
+  }
   static uint32_t last_ior;
   static uint8_t count;
   uint32_t ior = dbg_ne2k_ior_count;
@@ -285,6 +336,23 @@ void ne2000_irq_check(void) {
   ne2000_lower_irq(nic);
   busy_wait_us(5);
   if (ne2000_irq_pending(nic)) ne2000_raise_irq(nic);
+}
+
+// For the problem report. When the recorder was stopped : the accesses before the problem, "1:07<43 +12" = page 1,
+// register 7, read 43, 12us after the previous one
+int ne2000_report(char *b, size_t size) {
+  int n = snprintf(b, size, "Network card: interrupts enabled again %lu, packets to DOS %lu, buffer full %lu, longest answer to the PC %lu us\n", (unsigned long)ne_imr_fixed,
+                   (unsigned long)dbg_ne2k_rx_deliver, (unsigned long)dbg_ne2k_rx_drop_full, (unsigned long)ne_longest);
+  if (!ne_rec_stop || n < 0) return n;
+  uint32_t before = 0;
+  for (uint32_t i = 0; i < NE_REC && (size_t)n < size; i++) {
+    const uint32_t k = (ne_rec_at + i) % NE_REC;
+    n += snprintf(b + n, size - n, "%u:%X%c%02X+%lu ", (ne_rec[k].reg >> 4) & 3, ne_rec[k].reg & 15, ne_rec[k].reg & 0x80 ? '<' : '>',
+                  ne_rec[k].val, (unsigned long)(i ? ne_rec[k].us - before : 0));
+    before = ne_rec[k].us;
+  }
+  if ((size_t)n < size) n += snprintf(b + n, size - n, "\n");
+  return n;
 }
 
 //
@@ -395,7 +463,7 @@ static inline void ne2000_chipmem_write(uint32_t address, uint8_t value, ne2000_
 // after that, insw/outsw instructions can be used to move
 // the appropriate number of bytes to/from the device.
 //
-uint16_t ne2000_dma_read(int io_len, void *p) {
+uint16_t NE_RAM(ne2000_dma_read)(int io_len, void *p) {
         ne2000_t *ne2000 = (ne2000_t *)p;
         //
         // The 8390 bumps the address and decreases the byte count
@@ -423,7 +491,7 @@ uint16_t ne2000_dma_read(int io_len, void *p) {
         return 0;
 }
 
-uint8_t ne2000_asic_read(uint16_t offset, void *p) {
+uint8_t NE_RAM(ne2000_asic_read)(uint16_t offset, void *p) {
         ne2000_t *ne2000 = (ne2000_t *)p;
         int retval;
                 
@@ -434,7 +502,7 @@ uint8_t ne2000_asic_read(uint16_t offset, void *p) {
         return retval;
 }
 
-void ne2000_dma_write(int io_len, void *p) {
+void NE_RAM(ne2000_dma_write)(int io_len, void *p) {
         ne2000_t *ne2000 = (ne2000_t *)p;
         
         // is this right ??? asic_read uses DCR.wordsize
@@ -455,7 +523,7 @@ void ne2000_dma_write(int io_len, void *p) {
         }
 }
 
-void ne2000_asic_write(uint16_t offset, uint8_t value, void *p) {
+void NE_RAM(ne2000_asic_write)(uint16_t offset, uint8_t value, void *p) {
         ne2000_t *ne2000 = (ne2000_t *)p;
 
         if (ne2000->remote_bytes == 0)
@@ -475,7 +543,7 @@ uint8_t ne2000_reset_read(uint16_t offset, void *p) {
 void ne2000_reset_write(uint16_t offset, uint8_t value, void *p) {}
 
 
-uint8_t ne2000_read(uint16_t address, void *p) {
+uint8_t NE_RAM(ne2000_read)(uint16_t address, void *p) {
         ne2000_t *ne2000 = (ne2000_t *)p;
         int ret = 0;
         address &= 0xf;                
@@ -643,7 +711,7 @@ uint8_t ne2000_read(uint16_t address, void *p) {
 }
 
 //PicoMEM : Executed in core0
-void ne2000_write(uint16_t address, uint8_t value, void *p) {
+void NE_RAM(ne2000_write)(uint16_t address, uint8_t value, void *p) {
         ne2000_t *ne2000 = (ne2000_t *)p;
         address &= 0xf;
 
@@ -699,7 +767,7 @@ void ne2000_write(uint16_t address, uint8_t value, void *p) {
                         // Busy until ne2000_tx_done : Without it the driver writes the next frame over this one
                         ne2000->CR.tx_packet = 1;
                         __dmb();
-                        multicore_fifo_push_blocking(FIFO_NE2K_SEND);  // Send a command to the Core 1  
+                        multicore_fifo_push_blocking_inline(FIFO_NE2K_SEND);  // Send a command to the Core 1  
                 } // end transmit-start branch
 
                 // Linux probes for an interrupt by setting up a remote-DMA read
@@ -845,6 +913,9 @@ void ne2000_write(uint16_t address, uint8_t value, void *p) {
                                 break;
 
                         case 0xf: // IMR
+                                if (value & 0x3) ne_imr_last = value;
+                                ne_imr_off = value == 0;
+                                ne_imr_writes++;
                                   // Check for reserved bit
                                 // Set other values
                                 ne2000->IMR.rx_inte = ((value & 0x01) == 0x01);

@@ -226,3 +226,8 @@ uint8_t pm_clock_get(pm_clock_time_t *t)
     t->centi = (uint8_t)(us % 1000000u / 10000u);
     return PM_CLOCK_OK;
 }
+
+uint32_t pm_clock_utc(void)
+{
+    return started && have_time ? base_utc + (uint32_t)((us_now() - base_us) / 1000000u) : 0;
+}

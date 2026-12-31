@@ -1,9 +1,46 @@
 // hid_mouse.c
 #include "hid_mouse.h"
+#include "mouse_report.h"
 #include "inputs/buttons.h"
 #include "inputs/router/router.h"
 #include "inputs/input_event.h"
 #include "../../../pm_debug.h"
+
+// The wheel : In the simple "boot" mode many mice do not send it. Once the mouse works, it is switched to its full mode,
+// but only when its descriptor is understood. If the mouse refuses, it stays in the boot mode.
+#define MICE 4
+static struct { uint8_t addr, inst, tries; mouse_layout_t l; } mice[MICE];
+
+void hid_mouse_mounted(uint8_t dev_addr, uint8_t instance, uint8_t const* desc, uint16_t len)
+{
+  static uint8_t next = 0;
+  uint8_t i = 0;
+  while (i < MICE && !(mice[i].addr == dev_addr && mice[i].inst == instance)) i++;
+  if (i == MICE) { i = next; next = (uint8_t)((next + 1) % MICE); }
+  mice[i].addr = dev_addr; mice[i].inst = instance; mice[i].tries = 0;
+  if (!desc || !mouse_layout_parse(desc, len, &mice[i].l)) mice[i].l.ok = false;
+  PM_INFO("Mouse %d|%d: wheel %s\n", dev_addr, instance, mice[i].l.ok ? "found" : "not found");
+}
+
+static bool read_mouse(uint8_t dev_addr, uint8_t instance, uint8_t const* r, uint16_t len, hid_mouse_report_t *out)
+{
+  memset(out, 0, sizeof *out);
+  uint8_t i = 0;
+  while (i < MICE && !(mice[i].addr == dev_addr && mice[i].inst == instance)) i++;
+  if (i < MICE && mice[i].l.ok) {
+    if (tuh_hid_get_protocol(dev_addr, instance) == HID_PROTOCOL_REPORT) {
+      mouse_move_t m;
+      if (!mouse_layout_read(&mice[i].l, r, len, &m)) return false;   // For example the extra keys of the mouse
+      out->buttons = m.buttons; out->x = m.x; out->y = m.y; out->wheel = m.wheel;
+      return true;
+    }
+    if (mice[i].tries < 5) { mice[i].tries++; tuh_hid_set_protocol(dev_addr, instance, HID_PROTOCOL_REPORT); }   // Refused when USB is busy : again at the next movement
+  }
+  if (len < 3) return false;
+  out->buttons = r[0]; out->x = (int8_t)r[1]; out->y = (int8_t)r[2];
+  if (len > 3) out->wheel = (int8_t)r[3];
+  return true;
+}
 
 static uint8_t local_x;
 static uint8_t local_y;
@@ -59,7 +96,9 @@ void cursor_movement(int8_t x, int8_t y, int8_t wheel, uint8_t spinner)
 // process usb hid input reports
 void process_hid_mouse(uint8_t dev_addr, uint8_t instance, uint8_t const* mouse_report, uint16_t len) {
   uint32_t buttons;  
-  hid_mouse_report_t const* report = (hid_mouse_report_t const*)mouse_report;
+  hid_mouse_report_t now;
+  hid_mouse_report_t const* report = &now;
+  if (!read_mouse(dev_addr, instance, mouse_report, len, &now)) return;
   static hid_mouse_report_t prev_report = { 0 };
 
   static bool previous_middle_button = false;

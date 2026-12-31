@@ -4,6 +4,9 @@
  * the BIOS commands, so the SD and FatFs are never used by two codes at once.
  * Each poll does a small amount of work, to not delay the PC commands.
  */
+#if PM_WEB_PSRAM
+#include "psram_cached.h"
+#endif
 #include "web_server.h"
 #include "web_util.h"
 #include "web_guard.h"
@@ -174,6 +177,7 @@ static void reply_error(web_conn_t *c, const char *status, const char *extra, co
     int n = snprintf(c->out, sizeof c->out,
                      "HTTP/1.1 %s\r\nContent-Type: text/plain; charset=utf-8\r\n%s" SEC_HEADERS "\r\n%s\n",
                      status, extra, text);
+    if (n >= (int)sizeof c->out) n = sizeof c->out - 1;      // Long report : cut
     c->out_len = (uint16_t)n; c->out_pos = 0;
     c->state = ST_FLUSH;
     if (up_owner == c) {                     // Upload refused or failed : Drop the data
@@ -1260,7 +1264,15 @@ static void start_response(web_conn_t *c)
         reply_error(c, "200 OK", "", t);
         return;
     }
-    if (op == 'q') { static char rep[3400]; web_report(rep, sizeof rep); reply_error(c, "200 OK", "", rep); return; }
+    if (op == 'q') {
+#if PM_WEB_PSRAM
+        char *rep = psc_calloc(1, 5400);
+        if (!rep) { reply_error(c, "500 Error", "", "Not enough memory"); return; }
+        web_report(rep, 5400); reply_error(c, "200 OK", "", rep); psc_free(rep); return;
+#else
+        static char rep[3400]; web_report(rep, sizeof rep); reply_error(c, "200 OK", "", rep); return;
+#endif
+    }
     if (op == 'f') { start_file(c, full); return; }
     FRESULT fr = FR_NOT_READY;
     if (PM_EnableSD()) fr = f_opendir(&c->dir, full);

@@ -27,6 +27,7 @@ else()
     )
     # Web page to see the SD content (Needs the RP2350 RAM)
     if(PICOMEM_BOARD STREQUAL "PICOMEM_20")
+        file(GLOB MBEDTLS_SOURCES ${PICO_SDK_PATH}/lib/mbedtls/library/*.c)   # What is not in proxy_mbedtls_config.h is empty
         target_sources(ne2000 INTERFACE
             ${CMAKE_CURRENT_LIST_DIR}/../pm_web/pm_webnet.c
             ${CMAKE_CURRENT_LIST_DIR}/../pm_web/web_server.c
@@ -37,10 +38,21 @@ else()
             ${CMAKE_CURRENT_LIST_DIR}/../pm_web/web_screen.cpp
             ${CMAKE_CURRENT_LIST_DIR}/../pm_web/web_blank.c
             ${CMAKE_CURRENT_LIST_DIR}/../pm_web/pm_clock.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/../pm_web/pm_proxy.c
+            ${CMAKE_CURRENT_LIST_DIR}/../pm_web/web_proxy.c
+            ${CMAKE_CURRENT_LIST_DIR}/../pm_web/proxy_text.c
+            ${CMAKE_CURRENT_LIST_DIR}/../pm_web/proxy_tls.c
+            ${CMAKE_CURRENT_LIST_DIR}/../pm_web/proxy_clean.c
+            ${CMAKE_CURRENT_LIST_DIR}/../pm_web/proxy_letters.c
+            ${CMAKE_CURRENT_LIST_DIR}/../pm_web/proxy_image.c
+            ${CMAKE_CURRENT_LIST_DIR}/../pm_web/proxy_svg.c
+            ${CMAKE_CURRENT_LIST_DIR}/../pm_web/proxy_style.c
+            ${MBEDTLS_SOURCES}
             ${PICO_SDK_PATH}/lib/lwip/src/netif/ethernet.c
         )
         target_include_directories(ne2000 INTERFACE ${CMAKE_CURRENT_LIST_DIR}/../pm_web)
-        target_compile_definitions(ne2000 INTERFACE PM_WEB=1)
-        target_link_libraries(ne2000 INTERFACE pico_lwip_core pico_lwip_core4 pico_lwip_arch)
+        target_include_directories(ne2000 SYSTEM INTERFACE ${PICO_SDK_PATH}/lib/mbedtls/include)
+        target_compile_definitions(ne2000 INTERFACE PM_WEB=1 PM_WEB_PSRAM=1 MBEDTLS_CONFIG_FILE="proxy_mbedtls_config.h")
+        target_link_libraries(ne2000 INTERFACE pico_lwip_core pico_lwip_core4 pico_lwip_arch pico_rand)
     endif()
 endif()

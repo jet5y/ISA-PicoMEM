@@ -8,6 +8,7 @@
 //#include "inputs/services/codes/codes.h"
 #include "hid_utils.h"
 #include "hid_registry.h"
+#include "devices/generic/hid_mouse.h"
 //#include "/hid/devices/vendors/sony/sony_ds4.h"
 //#include "/hid/vendors/sony/sony_ds4.h"
 #include "usb.h"
@@ -265,6 +266,9 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_re
   case CONTROLLER_SINPUT:
   case CONTROLLER_SIDEWINDER_COMMANDER:
     device_interfaces[dev_type]->init(dev_addr, instance);
+    break;
+  case CONTROLLER_MOUSE:
+    hid_mouse_mounted(dev_addr, instance, desc_report, desc_len);
     break;
   case CONTROLLER_DUALSHOCK4:
     // Register DS4 for auth passthrough

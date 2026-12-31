@@ -35,6 +35,7 @@
 #ifdef RP2350_PSRAM_CS
 
 #include <stdio.h>
+#include <string.h>
 
 #include <hardware/address_mapped.h>
 #include <hardware/clocks.h>
@@ -45,6 +46,8 @@
 #include <hardware/structs/xip_ctrl.h>
 #include  <hardware/sync.h>
 #include <pico/runtime_init.h>
+#include <pico/time.h>
+#include "psram_cached.h"
 
 #if PSRAM_HEAP
 // Include TLSF in this compilation unit
@@ -499,6 +502,55 @@ size_t ps_total_used() {
         tlsf_walk_pool(_mem_psram_pool, (tlsf_walker) memory_used_walker, &total_size);
     }
     return total_size;
+}
+
+// ---- Part of the heap used through the cache ----
+
+#define PSC_SIZE (1024u * 1024u)
+#define PSC_TEST (128u * 1024u)
+static tlsf_t   psc_heap;
+static uint32_t psc_errors, psc_kbs, psc_kbs_slow;
+static bool     psc_done;
+
+static inline uint32_t psc_mix(uint32_t i) { i *= 2654435761u; return i ^ (i >> 15); }
+
+extern "C" bool psc_start(void) {
+    if (psc_done) return psc_heap != nullptr;
+    psc_done = true;
+    uint8_t *slow = (uint8_t *)ps_malloc(PSC_SIZE + 64);         // Whole cache lines only
+    if (!slow) return false;
+    const uint32_t at = ((uint32_t)slow + 31) & ~31u;
+    volatile uint32_t *u = (volatile uint32_t *)at, *c = (volatile uint32_t *)(at - 0x1D000000u + 0x11000000u);
+    const uint32_t n = PSC_TEST / 4;                             // 8 times the size of the cache
+    uint32_t t = time_us_32();
+    for (uint32_t i = 0; i < n; i++) c[i] = psc_mix(i);
+    for (uint32_t i = 0; i < n; i++) if (c[i] != psc_mix(i)) psc_errors++;
+    psc_kbs = (uint32_t)(2ull * (PSC_TEST / 1024u) * 1000000u / (time_us_32() - t + 1));
+    t = time_us_32();
+    for (uint32_t i = 0; i < 4096; i++) if (u[i] != psc_mix(i)) psc_errors++;    // The start left the cache long ago
+    psc_kbs_slow = 16u * 1000000u / (time_us_32() - t + 1);
+    if (psc_errors) return false;
+    psc_heap = tlsf_create_with_pool((void *)c, PSC_SIZE);
+    return psc_heap != nullptr;
+}
+
+extern "C" void *psc_malloc(size_t n) { return psc_start() && n <= PSC_SIZE ? tlsf_malloc(psc_heap, n ? n : 1) : NULL; }
+
+extern "C" void *psc_calloc(size_t n, size_t size) {
+    if (!psc_start() || (size && n > PSC_SIZE / size)) return NULL;
+    void *p = tlsf_malloc(psc_heap, n * size ? n * size : 1);
+    if (p) memset(p, 0, n * size);
+    return p;
+}
+
+extern "C" void psc_free(void *p) { if (p) tlsf_free(psc_heap, p); }
+
+extern "C" int psc_report(char *b, size_t size) {
+    size_t used = 0;
+    if (psc_heap) tlsf_walk_pool(tlsf_get_pool(psc_heap), (tlsf_walker)memory_used_walker, &used);
+    return snprintf(b, size, "Large memory: %s, %lu errors, %lu KB/s with the cache, %lu KB/s without. Shared part: %lu KB of %lu KB used. Fast part: %lu KB of %lu KB used\n",
+                    psc_heap ? "ok" : "NOT USED", (unsigned long)psc_errors, (unsigned long)psc_kbs, (unsigned long)psc_kbs_slow,
+                    (unsigned long)(ps_total_used() / 1024), (unsigned long)(ps_heap_size / 1024), (unsigned long)(used / 1024), (unsigned long)(PSC_SIZE / 1024));
 }
 #endif
 

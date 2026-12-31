@@ -4,6 +4,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#if PM_WEB_PSRAM
+#include "pm_proxy.h"
+extern "C" int ne2000_report(char *b, size_t size);      // ne2000.c
+#endif
 #include "ff.h"
 #include "../pm_defines.h"
 #include "../pm_gvars.h"
@@ -59,8 +63,14 @@ int web_report(char *b, int size)
     int n = snprintf(b, size, "Command %02X, status %02X, running %02X. PC state %02X, card state %02X, PC command %02X, waiting for %lu, source %u\nLast disk request: %lu ms ago (count %u). Sound devices: %lX\n",
                      PM_Command, PM_Status, BV_CmdRunning, PCCR_PCSTATE, PCCR_PMSTATE, PCCR_CMD, (unsigned long)PCC_API_STATUS, BV_PCCMD_SOURCE,
                      (unsigned long)((time_us_32() - PM_DiskLED_LastUs) / 1000), PM_Int13h_LEDCount, (unsigned long)dev_audiomix.dev_active);
+    extern char PM_StartInfo[];                    // pm_cmd.cpp
+    n += snprintf(b + n, size - n, "Running for %lu s. Last start: %s\n", (unsigned long)(to_ms_since_boot(get_absolute_time()) / 1000), PM_StartInfo);
     n += snprintf(b + n, size - n, "Disk requests: %lu, average %lu us, longest %lu us\n", (unsigned long)PM_Int13h_Nb,
                   (unsigned long)(PM_Int13h_Nb ? PM_Int13h_TotalUs / PM_Int13h_Nb : 0), (unsigned long)PM_Int13h_MaxUs);
+#if PM_WEB_PSRAM
+    n += pm_proxy_report(b + n, size - n);
+    n += ne2000_report(b + n, size - n);
+#endif
     n += snprintf(b + n, size - n, "Read ahead: %lu sectors from memory, %lu reads\n", (unsigned long)sd_ra_hits, (unsigned long)sd_ra_fills);
     const web_screen_lost_t *l = &web_screen_lost;
     n += snprintf(b + n, size - n, "Signals not answered: %lu, answered later %lu. Last: requested %u, in service %u, source %u, %ld us after the previous, sent %ld us\n",
@@ -68,6 +78,16 @@ int web_report(char *b, int size)
     extern volatile uint32_t PM_IRQ_Resent;        // isa_irq.cpp
     n += snprintf(b + n, size - n, "Signals sent again: %lu\n", (unsigned long)PM_IRQ_Resent);
     PM_Int13h_Nb = 0; PM_Int13h_MaxUs = 0; PM_Int13h_TotalUs = 0;     // Since the last report
+    extern volatile uint32_t PM_Step[2][16], PM_StepNb[2], PM_StepNow;                            // dev_picomem_io.cpp
+    for (int k = 0; k < 2; k++) {
+        const uint32_t nb = PM_StepNb[k], now = time_us_32() >> 10;
+        n += snprintf(b + n, size - n, k ? "Last interrupts (%lu), ms ago:" : "Last steps (%lu), ms ago:", (unsigned long)nb);
+        for (uint32_t i = nb < 16 ? 0 : nb - 16; i < nb; i++) {
+            const uint32_t s = PM_Step[k][i & 15];
+            n += snprintf(b + n, size - n, " %s%02lX %lu", k ? ((s >> 8 & 15) == 5 ? "+" : "-") : "", (unsigned long)(s & 255), (unsigned long)(((now - (s >> 12)) & 0xFFFFF) * 1024 / 1000));
+        }
+        n += snprintf(b + n, size - n, k ? "\n" : ". Now: %02lX %lu\n", (unsigned long)(PM_StepNow & 255), (unsigned long)(((now - (PM_StepNow >> 12)) & 0xFFFFF) * 1024 / 1000));
+    }
     n += pm_wifi_report(b + n, size - n);
     extern uint32_t g_c0_longest[9];               // pm_cmd.cpp : web, USB, keyboard, MIDI, CD, SB, sound, timed work, PC command
     n += snprintf(b + n, size - n, "Longest wait in the card, us:");

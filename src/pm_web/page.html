@@ -40,7 +40,7 @@ li.now{font-weight:700}li.done::after{content:" - done"}code{font-size:1.05em}
 <p><label><input type=checkbox id=fk> The PC is at the DOS prompt and no program is running</label>
 <p><button id=fi class=go disabled>Install the firmware</button></div>
 <div id=f2 hidden><div id=fw class="box bad" role=alert></div><progress id=fp max=100></progress><p id=ft></p>
-<ol id=fl><li>Send the file to the card<li>Check the file<li>Install it<li>Turn the PC off and on</ol></div>
+<ol id=fl><li>Send the file to the card<li>Check the file<li>Install it<li id=fr>Turn the PC off and on</ol></div>
 <h2>Problem Report</h2><p>If a game or the PC stops responding, open this BEFORE you restart the PC. It shows what the PC was waiting for.<p><a href="/?q=1" target=_blank>Open the problem report</a></section>
 <section id=settings hidden><nav class=sub></nav><div class=card data-g=page><h2>This page</h2><label>Colours <select id=lk><option value="">Same as the browser<option value=light>Light<option value=dark>Dark</select></label><p class=note>Kept in this browser only.</p></div><div class=card data-g=profiles><h2>Profiles</h2><p>Save the settings of this page and the CD in the drive under a name, for example Doom, and go back to them with one click. Floppies and hard disks are not included.</p>
 <ul id=pr><li>Reading the profiles</ul><p class="box warn">EXIT ALL PROGRAMS on the PC before you change the profile.</p>
@@ -396,6 +396,7 @@ var c=b[3],r=b[4];if(!b[1])note('The PC does not answer now. It may be starting,
 if(c&&b.length==12+c*r*2){var d=b.subarray(12),v=d.join()+[b[5],b[6],b[7]];if(v!=seen){seen=v;fast=Date.now();draw(d,b[5],b[6],c,r,b[7])}}setTimeout(step,Date.now()-fast<2000?40:200,me)};x.send()}
 P.onkeydown=function(e){if(e.metaKey||e.isComposing||(e.ctrlKey&&!e.altKey&&/^v$/i.test(e.key)))return;var k=key(e);if(k){e.preventDefault();send(k)}else if(e.key=='Alt')e.preventDefault()};
 function text(t){t.replace(/\r\n?/g,'\n').split('').forEach(function(c){var k=c=='\n'?0x1c0d:c=='\t'?0xf09:code(c);if(k)send(k)})}
+window.pckeys=text;
 P.onpaste=function(e){e.preventDefault();text(e.clipboardData.getData('text'))};
 $('xf').onsubmit=function(e){e.preventDefault();text($('xi').value+'\n');$('xi').value=''};
 var open_=false;window.pcscreen=function(){var o=!$('screen').hidden;if(o==open_)return;open_=o;run++;seen='';want='';if(o)step(run)};pcscreen()})();
@@ -512,11 +513,18 @@ var mo=$('mo');on(mo,'Shorter wait at start',6);on(mo,'Clock (MM58167)',7);el(mo
 if(R[0]!=R[1])[mm,mn,mo,mc].forEach(function(p,j){var g=[[0,4],[4,6],[6,8],[8,9]][j];if(now.slice(g[0],g[1]).join()!=nx.slice(g[0],g[1]).join())p.prepend(Object.assign(document.createElement('p'),{className:'box warn',textContent:'CHANGED: used AFTER THE NEXT RESTART of the PC.'}))});
 upd()})();
 var setfw;
-(function(){var U='/PMUPDATE.UF2',f,L=$('fl').children;
+(function(){var U='/PMUPDATE.UF2',auto,f,L=$('fl').children;
 function ready(){$('fi').disabled=!(f&&$('fk').checked)}
 function step(k,w,c){$('fw').textContent=w;$('fw').className='box '+(c||'bad');[].forEach.call(L,function(x,i){x.className=i<k?'done':i==k?'now':''})}
-function fail(w){lock(false);$('f2').hidden=true;$('f1').hidden=false;$('fk').checked=false;ready();say('NOT INSTALLED: '+w)}
+function fail(w){lock(false);$('f2').hidden=true;$('f1').hidden=false;$('fk').checked=false;ready();say('NOT INSTALLED: '+w+(auto?'. PRESS ESC ON THE KEYBOARD OF THE PC to go back to DOS.':''));auto=0}
 function over(w,c){lock(false);$('u').disabled=$('w').disabled=true;$('fp').hidden=true;$('ft').textContent='';step(3,w,c)}
+// The text of the PC : cb(lines, line of the cursor), or cb() if there is none
+function lines(cb){var x=new XMLHttpRequest();x.open('GET','/?n=1');x.responseType='arraybuffer';x.timeout=5000;x.onloadend=function(){var b=x.status==200&&x.response?new Uint8Array(x.response):[],w=b[3],h=b[4],r=[];
+if(!b[1]||!w||b.length!=12+w*h*2)return cb();for(var j=0;j<h;j++){for(var t='',i=0;i<w;i++)t+=String.fromCharCode(b[12+(j*w+i)*2]||32);r.push(t.replace(/ +$/,''))}cb(r,b[6])};x.send()}
+// JETBOOT waits on the PC for the new firmware, then restarts it. Only started from the DOS prompt. Without it : as before
+function boot(cb){var n=0,sent=0,at=function(l,y){return l&&/^[A-Z]:\\[^<>|]*>$/i.test(l[y]||'')};auto=0;$('fr').textContent='Turn the PC off and on';$('ft').textContent='Looking at the screen of the PC';
+(function look(){lines(function(l,y){n++;if(sent&&l&&l.some(function(t){return /JETBOOT is ready/.test(t)})){auto=1;$('fr').textContent='The PC restarts by itself';return cb()}
+if(!sent&&n>2&&at(l,y)){sent=n;pckeys('CLS\nC:\\JETMEM\\JETBOOT\n')}else if(sent?n>sent+16||n>sent+6&&at(l,y):n>6)return cb();setTimeout(look,500)})})()}
 $('fc').onclick=function(){$('ff').value='';$('ff').click()};
 $('ff').onchange=function(){f=$('ff').files[0];if(f&&!/\.uf2$/i.test(f.name)){f=null;say('This is not a .uf2 file')}else say('');$('fn').textContent=f?f.name:'No file chosen';ready()};
 $('fk').onchange=ready;
@@ -524,16 +532,16 @@ setfw=function(x){if(busy)return false;f=x;$('fn').textContent=x.name;$('fk').ch
 $('fi').onclick=function(){say('');lock(true);$('f1').hidden=true;$('f2').hidden=false;$('fp').hidden=false;$('fp').value=0;
 step(0,'DO NOT TURN OFF THE PC. DO NOT CLOSE THIS PAGE.');$('ft').textContent='Sending '+f.name;
 var tries=0;(function send(){post('x',U,'','',function(){post('u',U,'',f,function(e){if((/^connection lost$/i.test(e)||tries&&/try again later/.test(e))&&++tries<20){$('ft').textContent='The connection was lost. The file will be sent again in a few seconds.';return void setTimeout(send,5000)}if(e)return fail(e);
-step(1,'DO NOT TURN OFF THE PC. DO NOT CLOSE THIS PAGE.');$('fp').removeAttribute('value');$('ft').textContent='Checking every part of the file';
-post('w',U,'','',function(e){if(e)return fail(e);step(2,'DO NOT TURN OFF OR RESET THE PC! The firmware is being replaced. The keyboard stops working and the PC may freeze. This is normal: LEAVE IT ON.');wait(Date.now())})},
+step(1,'DO NOT TURN OFF THE PC. DO NOT CLOSE THIS PAGE.');$('fp').removeAttribute('value');boot(function(){$('ft').textContent='Checking every part of the file';
+post('w',U,'','',function(e){if(e)return fail(e);step(2,'DO NOT TURN OFF OR RESET THE PC! The firmware is being replaced. The keyboard stops working and the PC may freeze. This is normal: LEAVE IT ON.');wait(Date.now())})})},
 function(v){$('fp').value=v;$('ft').textContent='Sending '+f.name+': '+Math.floor(v)+'%'})})})()};
 function wait(t){var s=(Date.now()-t)/1000;$('fp').value=96*(1-Math.exp(-s/50));$('ft').textContent='Installing, '+Math.floor(s)+' seconds. About 2 minutes, the bar is an estimate.';
 if(s>300)return over('THE CARD DOES NOT ANSWER. Turn the PC off and on, then reload this page. If the card does not start, it must be programmed with the USB cable.');
 if(s<20)return void setTimeout(wait,1000,t);
 var x=new XMLHttpRequest();x.open('GET','/');x.timeout=4000;x.onloadend=function(){var p=x.status==200&&new DOMParser().parseFromString(x.responseText,'text/html').getElementById('v');
 if(!p)return void setTimeout(wait,2000,t);
-if(p.dataset.r=='ok'){var o=p.querySelector('span');$('v').querySelector('span').textContent=o?o.textContent:'?';post('x',U,'','',function(){over('UPDATE FINISHED. TURN THE PC OFF AND ON NOW.','ok')})}
-else over('NOT INSTALLED: '+(p.dataset.r||'the card has restarted')+'. The old firmware is still there. TURN THE PC OFF AND ON NOW.')};x.send()}})();
+if(p.dataset.r=='ok'){var o=p.querySelector('span');$('v').querySelector('span').textContent=o?o.textContent:'?';post('x',U,'','',function(){over('UPDATE FINISHED. '+(auto?'The PC restarts by itself now. If it does not start within 30 seconds, TURN IT OFF AND ON.':'TURN THE PC OFF AND ON NOW.'),'ok')})}
+else over('NOT INSTALLED: '+(p.dataset.r||'the card has restarted')+'. The old firmware is still there. '+(auto?'The PC restarts by itself now. If it does not, TURN IT OFF AND ON.':'TURN THE PC OFF AND ON NOW.'))};x.send()}})();
 (function(){var R='/SHARED',P=$('dp'),big=4294967295;
 function mb(n){return n<1048576?Math.ceil(n/1024)+' KB':(n/1048576).toFixed(1)+' MB'}
 function p1(k,p,b,prog){return new Promise(function(ok){post(k,p,'',b,function(e){ok(e.trim())},prog)})}

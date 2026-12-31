@@ -8,6 +8,7 @@
 #define PSRAM_EMS_START __psram_start__              // First 4Mb
 #define PSRAM_RAM_START __psram_start__+4*1024*1024  // PSRAM extention in the first 1Mb 
 #define PSRAM_GUS_START __psram_start__+5*1024*1024  // 1MB GUS Memory Start
+// The PSRAM Heap uses the rest, from 6MB : setup_psram() in pm_cmd.cpp
 #endif
 
 #define MAX_ROM 7  // Max number of ROM loaded

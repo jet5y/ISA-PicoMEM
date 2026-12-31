@@ -20,8 +20,12 @@
 #define MEM_LIBC_MALLOC             0
 #endif
 #define MEM_ALIGNMENT               4
-#define MEM_SIZE                    12000
-#define MEMP_NUM_TCP_SEG            32
+#define MEM_SIZE                    18000
+#if PM_WEB_PSRAM
+extern unsigned char *pm_lwip_heap;         // In the PSRAM, see pm_webnet_start()
+#define LWIP_RAM_HEAP_POINTER       pm_lwip_heap
+#endif
+#define MEMP_NUM_TCP_SEG            48
 #define MEMP_NUM_ARP_QUEUE          10
 #define PBUF_POOL_SIZE              8
 #define LWIP_ARP                    1
@@ -37,7 +41,7 @@
 #define LWIP_NETIF_HOSTNAME         1
 #define LWIP_NETCONN                0
 #define SYS_LIGHTWEIGHT_PROT        0       // lwIP is only used from the Core 0 main loop
-#define MEMP_NUM_TCP_PCB            8
+#define MEMP_NUM_TCP_PCB            14
 // The Pico and the DOS network driver share the same MAC : Ask for a different IP with a client ID
 #define LWIP_HOOK_FILENAME          "pm_lwip_hooks.h"
 #define MEM_STATS                   0

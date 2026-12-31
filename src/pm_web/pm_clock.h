@@ -18,6 +18,8 @@ void    pm_clock_start(const char *zone);
 void    pm_clock_poll(bool online);             // Core 0 main loop only
 uint8_t pm_clock_get(pm_clock_time_t *t);       // PM_CLOCK_xx, local time if PM_CLOCK_OK
 
+uint32_t pm_clock_utc(void);                    // Seconds since 1970, 0 if not known
+
 /* Used by the tests */
 bool    pm_clock_zone(const char *zone, int32_t *offset_s, int *rule);
 int32_t pm_clock_offset(uint32_t utc, int32_t offset_s, int rule);
