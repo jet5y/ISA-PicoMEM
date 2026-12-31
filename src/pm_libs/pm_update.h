@@ -11,7 +11,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define PM_FW_NAME     "JetMEM 13 test 20"
+#define PM_FW_NAME     "JetMEM 13"
 #define PM_UPDATE_FILE "0:/PMUPDATE.UF2"
 
 void pm_update_restart(uint32_t crc);       // Never returns
